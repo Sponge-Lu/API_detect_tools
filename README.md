@@ -6,7 +6,7 @@
 
   **API Hub Management Tools** 是一个用于管理、检测和运维 API 中转站的桌面客户端。
 
-  当前版本：`v3.1.8`
+  当前版本：`v3.1.9`
 
   基于 [Electron](https://www.electronjs.org/) + [React](https://react.dev/) + [TypeScript](https://www.typescriptlang.org/) 构建。
 
@@ -52,6 +52,8 @@
 - **macOS**：`API Hub Management Tools-x.x.x.dmg` 或 `API Hub Management Tools-x.x.x-mac.zip`
 - **Linux**：`API Hub Management Tools-x.x.x.AppImage` 或 `API Hub Management Tools-x.x.x.deb`
 
+Windows 推荐用普通账户运行 Setup，保留默认安装位置。若安装程序提示当前目录无法安全安装，请改选当前用户可写、完整性级别为 Medium 的目录。便携版会在用户临时目录解压运行，如果单位策略将该目录设为 Low，请选用安装版。
+
 ### 本地开发
 
 ```bash
@@ -72,6 +74,8 @@ npm run dist:linux     # Linux 打包
 npm run lint           # ESLint
 npm run test           # Vitest
 ```
+
+在 Windows 上打包需要 PowerShell 7（`pwsh`）。构建目录里的新文件如果继承 Low 完整性标记，打包会停止并提示更换输出目录。
 
 更多细节见 [开发指南](docs/DEVELOPMENT.md)。
 

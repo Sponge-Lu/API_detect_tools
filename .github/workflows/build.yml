@@ -139,6 +139,27 @@ jobs:
             throw 'Packaged runtime verification failed'
           }
 
+      - name: Test Windows installer and portable app as a standard user
+        if: matrix.platform == 'win'
+        timeout-minutes: 12
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'ApiHubReleaseQA'
+          $secret = ConvertTo-SecureString ("Aa1!" + [Guid]::NewGuid().ToString('N')) -AsPlainText -Force
+          $account = New-LocalUser -Name $name -Password $secret
+          try {
+            if ($account.SID.Value -notin (Get-LocalGroupMember -SID 'S-1-5-32-545').SID.Value) {
+              Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $account
+            }
+            $qa = New-Item -ItemType Directory -Path (Join-Path $env:PUBLIC 'APIHubReleaseQA')
+            Copy-Item 'release/*.exe', 'scripts/test-windows-distribution.ps1' -Destination $qa.FullName
+            $credential = [pscredential]::new("$env:COMPUTERNAME\$name", $secret)
+            $job = Start-Process -FilePath (Get-Command pwsh).Source -Credential $credential -LoadUserProfile -WorkingDirectory $qa.FullName -ArgumentList '-NoProfile -File test-windows-distribution.ps1 -Packages .' -PassThru -Wait
+            if ($job.ExitCode -ne 0) { throw "Windows distribution test failed with exit code $($job.ExitCode)." }
+          } finally {
+            Remove-LocalUser -SID $account.SID
+          }
+
       - name: Upload artifacts
         if: success()
         uses: actions/upload-artifact@v4

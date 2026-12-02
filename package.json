@@ -1,6 +1,6 @@
 {
   "name": "api-hub-management-tools",
-  "version": "3.1.8",
+  "version": "3.1.9",
   "description": "API Hub Management Tools - Professional API management and monitoring tool",
   "author": {
     "name": "API Hub Team",
@@ -103,7 +103,7 @@
     "zustand": "^5.0.8"
   },
   "build": {
-    "buildVersion": "3.1.8",
+    "buildVersion": "3.1.9",
     "beforePack": "scripts/before-pack.cjs",
     "appId": "com.apihub.management",
     "productName": "API Hub Management Tools",
@@ -134,6 +134,7 @@
       "requestedExecutionLevel": "asInvoker"
     },
     "nsis": {
+      "include": "build/installer.nsh",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": "always",
