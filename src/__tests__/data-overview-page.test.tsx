@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DataOverviewPage } from '../renderer/pages/DataOverviewPage';
 import type { Config } from '../renderer/App';
 import type { RouteAnalyticsBucket } from '../shared/types/route-proxy';
 import { buildSiteOverviewMetrics } from '../renderer/utils/siteOverview';
 import { computeLatencyPercentiles } from '../renderer/utils/routeLatency';
 
-const now = Date.now();
+const now = new Date(2026, 3, 15, 12).getTime();
 
 const mockConfig = {
   sites: [
@@ -159,7 +159,13 @@ describe('DataOverviewPage', () => {
   }) => void;
   let appDataChangedListeners: AppDataChangedListener[] = [];
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now);
     appDataChangedListeners = [];
     mockSetConfig.mockReset();
     mockUIState.activeTab = 'overview';
