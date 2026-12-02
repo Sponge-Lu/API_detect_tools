@@ -9,6 +9,18 @@ if ($identity.Name -ne "$env:COMPUTERNAME\ApiHubReleaseQA" -or
   throw 'A disposable standard ApiHubReleaseQA account is required.'
 }
 Write-Host "Testing Windows distribution as $($identity.Name)"
+
+# The alternate-account process can inherit path variables from the runner.
+# Resolve known folders from the current Windows profile before running Setup.
+$env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
+$env:APPDATA = [Environment]::GetFolderPath('ApplicationData', 'Create')
+$env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData', 'Create')
+if (!$env:USERPROFILE -or !$env:APPDATA -or !$env:LOCALAPPDATA) {
+  throw 'The standard user profile is unavailable.'
+}
+$env:TEMP = [IO.Directory]::CreateDirectory((Join-Path $env:LOCALAPPDATA 'Temp')).FullName
+$env:TMP = $env:TEMP
+
 Remove-Item Env:ELECTRON_DISABLE_SANDBOX, Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 $setup = @(Get-ChildItem -LiteralPath $Packages -Filter '* Setup *.exe')
 $portable = @(Get-ChildItem -LiteralPath $Packages -Filter '*-portable.exe')
