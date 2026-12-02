@@ -2,7 +2,8 @@ param([Parameter(Mandatory)][string]$Packages)
 $ErrorActionPreference = 'Stop'
 
 # This test installs into HKCU. Only run in the dedicated, disposable CI account.
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$access = [Security.Principal.TokenAccessLevels]::Query -bor [Security.Principal.TokenAccessLevels]::Duplicate
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent($access)
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if ($identity.Name -ne "$env:COMPUTERNAME\ApiHubReleaseQA" -or
     $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -10,16 +11,59 @@ if ($identity.Name -ne "$env:COMPUTERNAME\ApiHubReleaseQA" -or
 }
 Write-Host "Testing Windows distribution as $($identity.Name)"
 
-# The alternate-account process can inherit path variables from the runner.
-# Resolve known folders from the current Windows profile before running Setup.
-$env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
-$env:APPDATA = [Environment]::GetFolderPath('ApplicationData', 'Create')
-$env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData', 'Create')
-if (!$env:USERPROFILE -or !$env:APPDATA -or !$env:LOCALAPPDATA) {
-  throw 'The standard user profile is unavailable.'
+# Build the profile environment from the standard user's token. The runner's
+# inherited paths can affect both environment lookups and Windows known folders.
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+public static class WindowsProfileEnvironment {
+    [DllImport("userenv.dll", SetLastError = true)]
+    private static extern bool CreateEnvironmentBlock(
+        out IntPtr environment, SafeAccessTokenHandle token, bool inherit);
+
+    [DllImport("userenv.dll")]
+    private static extern bool DestroyEnvironmentBlock(IntPtr environment);
+
+    public static void Apply(SafeAccessTokenHandle token) {
+        if (!CreateEnvironmentBlock(out IntPtr environment, token, false))
+            throw new Win32Exception();
+        try {
+            IntPtr field = environment;
+            while (Marshal.ReadInt16(field) != 0) {
+                string entry = Marshal.PtrToStringUni(field);
+                int separator = entry.IndexOf('=');
+                if (separator > 0) {
+                    string name = entry.Substring(0, separator);
+                    switch (name.ToUpperInvariant()) {
+                        case "USERPROFILE":
+                        case "APPDATA":
+                        case "LOCALAPPDATA":
+                        case "TEMP":
+                        case "TMP":
+                            Environment.SetEnvironmentVariable(name, entry.Substring(separator + 1));
+                            break;
+                    }
+                }
+                field = IntPtr.Add(field, (entry.Length + 1) * sizeof(char));
+            }
+        } finally {
+            DestroyEnvironmentBlock(environment);
+        }
+    }
 }
-$env:TEMP = [IO.Directory]::CreateDirectory((Join-Path $env:LOCALAPPDATA 'Temp')).FullName
-$env:TMP = $env:TEMP
+'@
+try {
+  [WindowsProfileEnvironment]::Apply($identity.AccessToken)
+} finally {
+  $identity.Dispose()
+}
+if (!$env:USERPROFILE -or !$env:TEMP -or !$env:APPDATA -or !$env:LOCALAPPDATA) {
+  throw 'The standard user profile did not load.'
+}
+New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
 
 Remove-Item Env:ELECTRON_DISABLE_SANDBOX, Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 $setup = @(Get-ChildItem -LiteralPath $Packages -Filter '* Setup *.exe')
