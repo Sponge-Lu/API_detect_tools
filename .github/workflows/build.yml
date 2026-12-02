@@ -154,7 +154,10 @@ jobs:
             $qa = New-Item -ItemType Directory -Path (Join-Path $env:PUBLIC 'APIHubReleaseQA')
             Copy-Item 'release/*.exe', 'scripts/test-windows-distribution.ps1' -Destination $qa.FullName
             $credential = [pscredential]::new("$env:COMPUTERNAME\$name", $secret)
-            $job = Start-Process -FilePath (Get-Command pwsh).Source -Credential $credential -LoadUserProfile -WorkingDirectory $qa.FullName -ArgumentList '-NoProfile -File test-windows-distribution.ps1 -Packages .' -PassThru -Wait
+            $stdout = Join-Path $qa.FullName 'stdout.log'
+            $stderr = Join-Path $qa.FullName 'stderr.log'
+            $job = Start-Process -FilePath (Get-Command pwsh).Source -Credential $credential -LoadUserProfile -WorkingDirectory $qa.FullName -ArgumentList '-NoProfile -File test-windows-distribution.ps1 -Packages .' -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru -Wait
+            Get-Content -LiteralPath $stdout, $stderr -Encoding UTF8
             if ($job.ExitCode -ne 0) { throw "Windows distribution test failed with exit code $($job.ExitCode)." }
           } finally {
             Remove-LocalUser -SID $account.SID

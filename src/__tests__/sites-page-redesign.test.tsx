@@ -1786,9 +1786,11 @@ describe('sites page redesign', () => {
 
     render(<HistoryBucketBars siteId="site-1" accountId="account-1" />);
 
-    const summary = await screen.findByTestId('history-bucket-bars-summary');
-    expect(summary).toHaveTextContent('12次');
-    expect(summary).toHaveTextContent('67%');
+    await waitFor(() => {
+      const summary = screen.getByTestId('history-bucket-bars-summary');
+      expect(summary).toHaveTextContent('12次');
+      expect(summary).toHaveTextContent('67%');
+    });
   });
 
   it('renders separate target endpoint tracks without CLI probing', async () => {

@@ -8,6 +8,7 @@ if ($identity.Name -ne "$env:COMPUTERNAME\ApiHubReleaseQA" -or
     $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
   throw 'A disposable standard ApiHubReleaseQA account is required.'
 }
+Write-Host "Testing Windows distribution as $($identity.Name)"
 Remove-Item Env:ELECTRON_DISABLE_SANDBOX, Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 $setup = @(Get-ChildItem -LiteralPath $Packages -Filter '* Setup *.exe')
 $portable = @(Get-ChildItem -LiteralPath $Packages -Filter '*-portable.exe')
@@ -54,7 +55,9 @@ icacls $lowDirectory.FullName /setintegritylevel '(OI)(CI)L'
 if ($LASTEXITCODE -ne 0) { throw 'Could not prepare Low integrity test directory.' }
 Invoke-Setup @('/S', '/currentuser', "/D=$($lowDirectory.FullName)") 5
 if (Get-ChildItem -LiteralPath $lowDirectory.FullName -Force) { throw 'Rejected installation left files behind.' }
+Write-Host 'Installer rejected the Low integrity target.'
 Invoke-Setup @('/S', '/currentuser') 0
+Write-Host 'Per-user installation completed.'
 $installed = @(Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'Programs') -Recurse -Filter 'API Hub Management Tools.exe')
 if ($installed.Count -ne 1) { throw 'Expected one installed application in the standard user profile.' }
 Test-Window $installed[0].FullName
