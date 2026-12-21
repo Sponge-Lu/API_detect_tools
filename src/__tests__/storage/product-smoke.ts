@@ -105,6 +105,41 @@ void app
     })()`);
       assert.equal(outcome.conflict, true);
       assert.equal(outcome.sites.find((site: any) => site.id === 'two').name, 'Same name');
+      await evaluate(`(async () => {
+        const config = await window.electronAPI.loadConfig();
+        const site = config.sites.find(item => item.id === 'one');
+        await window.electronAPI.sites.update('one', { force_enable_checkin: true });
+        return window.electronAPI.saveSiteMetadata(config.storageVersion, {
+          id: site.id,
+          previous: { extra_links: site.extra_links },
+          fields: { extra_links: 'https://refill.invalid' },
+        });
+      })()`);
+      assert.equal(manager.getSiteById('one').extra_links, 'https://refill.invalid');
+      assert.equal(manager.getSiteById('one').force_enable_checkin, true);
+      const patchConflicts = await evaluate<boolean[]>(`(async () => {
+        const config = await window.electronAPI.loadConfig();
+        const patch = {
+          id: 'one',
+          previous: { extra_links: 'https://refill.invalid' },
+          fields: { extra_links: undefined },
+        };
+        const rejected = async (version, candidate, message) => {
+          try {
+            await window.electronAPI.saveSiteMetadata(version, candidate);
+            return false;
+          } catch (error) {
+            return error.message.includes(message);
+          }
+        };
+        const deleted = await rejected(config.storageVersion, { ...patch, id: 'missing' }, '已删除');
+        const restored = await rejected({ ...config.storageVersion, generation: 'older' }, patch, '已恢复');
+        await window.electronAPI.sites.update('one', { extra_links: 'https://changed.invalid' });
+        const sameField = await rejected(config.storageVersion, patch, '字段已更新');
+        return [deleted, restored, sameField];
+      })()`);
+      assert.deepEqual(patchConflicts, [true, true, true]);
+      assert.equal(manager.getSiteById('one').extra_links, 'https://changed.invalid');
       const canonical = await evaluate<boolean>(`(async () => {
         const draft = await window.electronAPI.loadConfig();
         draft.sites.push({ name: 'Temporary draft', url: 'https://draft.invalid', group: 'default', enabled: true });

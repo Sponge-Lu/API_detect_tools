@@ -188,7 +188,7 @@ describe('endpoint-test-service', () => {
       expectedBody: {
         model: 'model-a',
         input: '1.2和1.19哪个更大？',
-        max_output_tokens: 32,
+        max_output_tokens: 256,
         stream: false,
         store: false,
       },
@@ -203,7 +203,7 @@ describe('endpoint-test-service', () => {
       },
       expectedBody: {
         model: 'model-a',
-        max_tokens: 32,
+        max_tokens: 256,
         stream: false,
         messages: [{ role: 'user', content: '1.2和1.19哪个更大？' }],
       },
@@ -521,6 +521,69 @@ describe('endpoint-test-service', () => {
 
     const request = mocks.httpRawRequest.mock.calls.at(-1)?.[1] as { body: string };
     expect(JSON.parse(request.body).max_tokens).toBe(1024);
+  });
+
+  it('migrates legacy OpenAI output limits in saved templates and preserves custom fields', async () => {
+    routing.endpointTests['direct:direct-1'] = {
+      targetKey: 'direct:direct-1',
+      protocols: {
+        'openai-responses': {
+          apiKeyId: directApiKeyId,
+          model: 'model-a',
+          curl: 'curl \'{{BASE_URL}}/responses\' --data-raw \'{"model":"{{MODEL}}","max_output_tokens":32,"temperature":0.2,"metadata":{"source":"legacy"}}\'',
+        },
+        'openai-chat-completions': {
+          apiKeyId: directApiKeyId,
+          model: 'model-a',
+          curl: 'curl \'{{BASE_URL}}/chat/completions\' --data-raw \'{"model":"{{MODEL}}","max_tokens":32,"temperature":0.4,"metadata":{"source":"legacy"}}\'',
+        },
+      },
+      updatedAt: 1,
+    };
+
+    const state = await getEndpointTestState(directTarget);
+
+    expect(state.protocols['openai-responses'].curl).toContain('"max_output_tokens": 256');
+    expect(state.protocols['openai-responses'].curl).toContain('"temperature": 0.2');
+    expect(state.protocols['openai-responses'].curl).toContain('"source": "legacy"');
+    expect(state.protocols['openai-chat-completions'].curl).toContain('"max_tokens": 256');
+    expect(state.protocols['openai-chat-completions'].curl).toContain('"temperature": 0.4');
+    expect(state.protocols['openai-chat-completions'].curl).toContain('"source": "legacy"');
+    expect(mocks.saveEndpointTestTargets).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        mocks.endpointTests['direct:direct-1'] as {
+          protocols: Record<string, { curl?: string }>;
+        }
+      ).protocols['openai-responses'].curl
+    ).toContain('"max_output_tokens": 256');
+  });
+
+  it('upgrades a legacy saved OpenAI template before executing it', async () => {
+    routing.endpointTests['direct:direct-1'] = {
+      targetKey: 'direct:direct-1',
+      protocols: {
+        'openai-responses': {
+          apiKeyId: directApiKeyId,
+          model: 'model-a',
+          curl: 'curl \'{{BASE_URL}}/responses\' --data-raw \'{"model":"{{MODEL}}","max_output_tokens":32}\'',
+        },
+      },
+      updatedAt: 1,
+    };
+    mocks.httpRawRequest.mockResolvedValueOnce(rawJsonResponse({ output_text: 'upgraded' }));
+
+    await runEndpointTest({
+      target: directTarget,
+      protocol: 'openai-responses',
+      apiKeyId: directApiKeyId,
+      model: 'model-a',
+    });
+
+    const request = mocks.httpRawRequest.mock.calls.at(-1)?.[1] as { body: string };
+    expect(JSON.parse(request.body).max_output_tokens).toBe(256);
+    const restored = await getEndpointTestState(directTarget);
+    expect(restored.protocols['openai-responses'].curl).toContain('"max_output_tokens": 256');
   });
 
   it('runs an unsaved cURL draft without replacing the saved template', async () => {

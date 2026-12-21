@@ -4,7 +4,7 @@
  *
  * 输入: SiteCardDetailsProps (站点数据、检测结果、API Keys、用户分组、模型定价)
  * 输出: React 组件 (站点卡片详情 UI)
- * 定位: 展示层 - 站点卡片展开详情组件，包含用户分组、API Keys 列表、模型列表
+ * 定位: 展示层 - 站点卡片展开详情，部分刷新时展示新获取的模型列表
  *
  * 🔄 自引用: 当此文件变更时，更新:
  * - 本文件头注释
@@ -47,7 +47,7 @@ interface SiteCardDetailsProps {
   embedded?: boolean;
   site: SiteConfig;
   cardKey: string;
-  siteResult?: Pick<DetectionResult, 'models' | 'error'>;
+  siteResult?: Pick<DetectionResult, 'models' | 'modelsOnly' | 'error'>;
   apiKeys: any[];
   userGroups: Record<string, { desc: string; ratio: number }>;
   modelPricing: any;
@@ -149,7 +149,7 @@ export function SiteCardDetails({
         if (!modelData || !modelData.enable_groups) return false;
         return modelData.enable_groups.includes(selectedGroup);
       });
-    } else if (globalModelSearch && modelPricing?.data) {
+    } else if (!siteResult?.modelsOnly && globalModelSearch && modelPricing?.data) {
       // 全局搜索时排除用户无权访问的模型
       const groupKeys =
         Object.keys(userGroups).length > 0 ? new Set(Object.keys(userGroups)) : null;
@@ -171,7 +171,7 @@ export function SiteCardDetails({
 
   // 获取模型列表
   let allModels = siteResult?.models || [];
-  if (modelPricing?.data && typeof modelPricing.data === 'object') {
+  if (!siteResult?.modelsOnly && modelPricing?.data && typeof modelPricing.data === 'object') {
     const pricingModels = Object.keys(modelPricing.data);
     if (pricingModels.length > allModels.length) {
       allModels = pricingModels;

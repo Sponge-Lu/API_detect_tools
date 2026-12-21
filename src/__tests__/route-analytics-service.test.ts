@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
         latencyHistogramBuckets: [1000, 3000, 5000],
         firstByteHistogramBuckets: [200, 1000, 3000],
       },
-      buckets: {},
+      buckets: {} as Record<string, RouteAnalyticsBucket>,
     },
     modelRegistry: {
       sources: [],
@@ -51,6 +51,7 @@ const mocks = vi.hoisted(() => ({
     ],
   },
   notifyAppDataChanged: vi.fn(),
+  getApplicationStorage: vi.fn(),
   broadcastRendererEvent: vi.fn(),
   customCliStorage: { configs: [], activeConfigId: null } as {
     configs: any[];
@@ -81,6 +82,10 @@ vi.mock('../main/app-data-events', () => ({
   notifyAppDataChanged: mocks.notifyAppDataChanged,
 }));
 
+vi.mock('../main/storage/application-storage', () => ({
+  getApplicationStorage: mocks.getApplicationStorage,
+}));
+
 vi.mock('../main/route-model-registry-service', () => ({
   resolveApiKeyId: (apiKey: { id?: string | number; token_id?: string | number }) =>
     String(apiKey.id ?? apiKey.token_id ?? 'unknown'),
@@ -101,8 +106,9 @@ import {
   resetAnalytics,
   flushRouteAnalytics,
 } from '../main/route-analytics-service';
+import { getHistoryBuckets, getHistorySnapshot } from '../main/route-history-service';
 import { unifiedConfigManager } from '../main/unified-config-manager';
-import { buildBucketKey } from '../shared/types/route-proxy';
+import { buildBucketKey, historyScopeKey } from '../shared/types/route-proxy';
 
 function resetRoutingBuckets(buckets: Record<string, RouteAnalyticsBucket> = {}) {
   mocks.routingConfig.analytics.buckets = buckets;
@@ -119,6 +125,98 @@ describe('route-analytics-service token statistics', () => {
     clearRouteRequestLogs();
     resetRoutingBuckets();
     mocks.routingConfig.modelRegistry.sources = [];
+  });
+
+  it.each([1, 10, 30])('reads one storage window for %i History accounts', count => {
+    const at = Date.UTC(2026, 11, 8, 11, 30);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
+    const rows = Array.from({ length: count }, (_, i) => ({
+      bucketKey: `bucket-${i}`,
+      bucketStart: Date.UTC(2026, 11, 8, 11),
+      siteId: 'site-1',
+      accountId: `account-${i}`,
+      targetEndpoint: '/v1/responses',
+      successCount: i + 1,
+      failureCount: 1,
+    }));
+    const analyticsBuckets = vi
+      .fn()
+      .mockReturnValue([
+        ...rows,
+        { ...rows[0], bucketKey: 'other-site', siteId: 'site-2', targetEndpoint: '/v1/messages' },
+        { ...rows[0], bucketKey: 'no-account', accountId: undefined, targetEndpoint: '/v1/custom' },
+        { ...rows[0], bucketKey: 'no-site', siteId: undefined, targetEndpoint: '/v1/other' },
+      ]);
+    mocks.getApplicationStorage.mockReturnValue({ documents: { analyticsBuckets } });
+    try {
+      const { endpoints, tracksByScope } = getHistorySnapshot();
+      expect(analyticsBuckets).toHaveBeenCalledOnce();
+      expect(analyticsBuckets).toHaveBeenCalledWith(
+        Date.UTC(2026, 11, 6, 12),
+        Date.UTC(2026, 11, 8, 12)
+      );
+      expect(endpoints).toEqual(['/v1/messages', '/v1/responses', '/v1/custom', '/v1/other']);
+      for (const { siteId, accountId } of [
+        ...rows,
+        { siteId: 'site-1', accountId: '' },
+        { siteId: 'site-2', accountId: 'account-0' },
+      ]) {
+        expect(tracksByScope[historyScopeKey(siteId, accountId)]).toEqual(
+          getHistoryBuckets({ window: '48h', bucketSize: '2h', siteId, accountId })
+        );
+      }
+    } finally {
+      mocks.getApplicationStorage.mockReset();
+      clock.mockRestore();
+    }
+  });
+
+  it('includes pending requests in site History without counting persisted requests twice', async () => {
+    const persist = vi.mocked(unifiedConfigManager.upsertRouteAnalyticsBuckets);
+    persist.mockImplementation(async buckets => {
+      for (const bucket of buckets) {
+        mocks.routingConfig.analytics.buckets[bucket.bucketKey] = bucket;
+      }
+    });
+    const at = Date.UTC(2026, 11, 8, 11, 30);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
+    const record = (requestId: string, outcome: 'success' | 'failure') =>
+      recordRouteRequest({
+        requestId,
+        attempt: 1,
+        cliType: 'codex',
+        targetEndpoint: '/v1/responses',
+        canonicalModel: null,
+        siteId: 'site-1',
+        accountId: 'account-1',
+        outcome,
+        at,
+      });
+    const getLatestBucket = () => {
+      const tracks = getHistorySnapshot().tracksByScope[historyScopeKey('site-1', 'account-1')];
+      expect(tracks).toEqual(
+        getHistoryBuckets({
+          window: '48h',
+          bucketSize: '2h',
+          siteId: 'site-1',
+          accountId: 'account-1',
+        })
+      );
+      return tracks[0]?.buckets.at(-1);
+    };
+
+    try {
+      record('history-success', 'success');
+      expect(getLatestBucket()).toMatchObject({ routeCount: 1, successRate: 1 });
+      await flushRouteAnalytics();
+      record('history-failure', 'failure');
+      expect(getLatestBucket()).toMatchObject({ routeCount: 2, successRate: 0.5 });
+      await flushRouteAnalytics();
+      expect(getLatestBucket()).toMatchObject({ routeCount: 2, successRate: 0.5 });
+    } finally {
+      clock.mockRestore();
+      persist.mockReset();
+    }
   });
 
   it('retries failed batches together with new events without losing or duplicating counts', async () => {

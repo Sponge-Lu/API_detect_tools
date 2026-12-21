@@ -51,6 +51,22 @@ describe('cli-protocol-adapter request adapt', () => {
     expect(result.responseAdapter.type).toBe('source');
   });
 
+  it('preserves client query parameters when the target protocol changes the endpoint', () => {
+    const result = adaptRequestToTargetProtocol(
+      toBuffer({
+        model: 'claude-opus-4-6',
+        stream: true,
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+      'claudeCode',
+      'openai-responses',
+      '/v1/messages/?trace=abc&tag=one&tag=two',
+      'gpt-4.1-mini'
+    );
+
+    expect(result.upstreamPath).toBe('/v1/responses?trace=abc&tag=one&tag=two');
+  });
+
   it('adapts Claude Code request into OpenAI Chat Completions body', () => {
     const result = adaptRequestToTargetProtocol(
       toBuffer({
@@ -835,6 +851,41 @@ describe('cli-protocol-adapter response transform', () => {
     expect(text).toContain('"text":"bar"');
     expect(text).toContain('event: message_stop');
     expect(out.headers['content-type']).toBe('text/event-stream; charset=utf-8');
+  });
+
+  it('emits OpenAI Chat usage SSE when the source requested include_usage', () => {
+    const upstreamSse =
+      'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","model":"m","usage":{"input_tokens":3,"output_tokens":0}}}\n\n' +
+      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n' +
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}\n\n' +
+      'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n' +
+      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}\n\n' +
+      'event: message_stop\ndata: {"type":"message_stop"}\n\n';
+    const request = adaptRequestToTargetProtocol(
+      toBuffer({
+        model: 'gpt-wire',
+        stream: true,
+        stream_options: { include_usage: true },
+        messages: [{ role: 'user', content: 'hello' }],
+      }),
+      'openCode',
+      'anthropic-messages',
+      '/v1/chat/completions',
+      'claude-upstream',
+      'openai-chat-completions'
+    );
+
+    const out = transformTargetProtocolResponse({
+      body: Buffer.from(upstreamSse, 'utf-8'),
+      headers: { 'content-type': 'text/event-stream' },
+      statusCode: 200,
+      adapter: request.responseAdapter,
+    });
+
+    expect(request.responseAdapter).toMatchObject({ includeStreamUsage: true });
+    expect(out.body.toString('utf-8')).toContain(
+      '"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}'
+    );
   });
 
   it('converts Anthropic JSON into Codex Responses object for Codex source', () => {

@@ -10,8 +10,10 @@ import type {
   RouteSourceProtocol,
 } from '../shared/types/route-proxy';
 import { CLI_TYPE_PATH_MAP } from '../shared/types/route-proxy';
+import { getRequestPathname } from './route-proxy-shared';
 
 export function detectSourceProtocolFromPath(pathname: string): RouteSourceProtocol | null {
+  pathname = getRequestPathname(pathname);
   if (pathname === '/v1/messages' || pathname.startsWith('/v1/messages/')) {
     return 'anthropic-messages';
   }
@@ -35,6 +37,7 @@ export function detectSourceProtocolFromPath(pathname: string): RouteSourceProto
  * /v1/responses -> codex
  */
 export function detectCliTypeFromPath(pathname: string): RouteCliType | null {
+  pathname = getRequestPathname(pathname);
   for (const [cliType, paths] of Object.entries(CLI_TYPE_PATH_MAP) as [RouteCliType, string[]][]) {
     for (const prefix of paths) {
       if (pathname === prefix || pathname.startsWith(prefix)) {

@@ -9,6 +9,7 @@ import {
 } from '../../../shared/types/site';
 
 import type { CustomCliConfig } from '../../../shared/types/custom-cli-config';
+import type { StateVersion } from '../../../shared/types/app-storage-contract';
 export interface BackupInfo {
   filename: string;
   path: string;
@@ -62,7 +63,12 @@ export type CustomCliCardItem = {
 export type FlattenedCardItem = ManagedCardItem | CustomCliCardItem;
 
 export type SelectedSiteItem =
-  | { type: 'managed'; site: SiteConfig; account: AccountInfo | null }
+  | {
+      type: 'managed';
+      site: SiteConfig;
+      account: AccountInfo | null;
+      storageVersion?: StateVersion;
+    }
   | { type: 'custom-cli'; config: CustomCliConfig };
 
 export interface SitesPageProps {

@@ -1,12 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RouteAnalyticsBucket } from '../shared/types/route-proxy';
 
 const mocks = vi.hoisted(() => ({ buckets: {} as Record<string, RouteAnalyticsBucket> }));
 
-vi.mock('../main/unified-config-manager', () => ({
-  unifiedConfigManager: {
-    getRoutingConfig: () => ({ analytics: { buckets: mocks.buckets } }),
-  },
+vi.mock('../main/route-analytics-service', () => ({
+  getAnalyticsBucketsInRange: (start: number, end: number) =>
+    Object.values(mocks.buckets).filter(
+      bucket => bucket.bucketStart >= start && bucket.bucketStart < end
+    ),
 }));
 
 import { getHistoryBuckets } from '../main/route-history-service';
@@ -44,6 +45,38 @@ function bucket(params: {
 describe('route history endpoint tracks', () => {
   beforeEach(() => {
     mocks.buckets = {};
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('includes the current two-hour bucket and keeps only the latest 24 buckets', () => {
+    const hour = 60 * 60 * 1000;
+    const currentStart = Date.UTC(2026, 11, 8, 10);
+    const oldestStart = currentStart - 46 * hour;
+    vi.spyOn(Date, 'now').mockReturnValue(currentStart + 1.5 * hour);
+    const recent = bucket({ key: 'recent', endpoint: '/v1/responses', success: 1, failure: 1 });
+    mocks.buckets = {
+      recent: { ...recent, bucketStart: currentStart + hour },
+      oldest: { ...recent, bucketKey: 'oldest', bucketStart: oldestStart },
+      expired: { ...recent, bucketKey: 'expired', bucketStart: oldestStart - hour },
+      otherAccount: { ...recent, bucketKey: 'other', accountId: 'account-2' },
+    };
+
+    const [track] = getHistoryBuckets({
+      window: '48h',
+      bucketSize: '2h',
+      siteId: 'site-1',
+      accountId: 'account-1',
+    });
+    expect(track.buckets).toHaveLength(24);
+    expect(track.buckets[0]).toMatchObject({ bucketStart: oldestStart, routeCount: 2 });
+    expect(track.buckets[23]).toEqual({
+      bucketStart: currentStart,
+      bucketEnd: currentStart + 2 * hour,
+      routeCount: 2,
+      successRate: 0.5,
+    });
+    expect(track.buckets.reduce((total, item) => total + item.routeCount, 0)).toBe(4);
   });
 
   it('groups solely by normalized request endpoint without filtering by CLI or protocol', () => {

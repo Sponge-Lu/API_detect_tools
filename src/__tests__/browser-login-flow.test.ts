@@ -1,13 +1,77 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'module';
+import { EventEmitter } from 'node:events';
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.resetModules();
   vi.clearAllMocks();
 });
 
 describe('browser login flow', () => {
+  it.each(['error', 'exit'] as const)(
+    'reports browser process %s before the port timeout and allows a fresh login',
+    async event => {
+      vi.useFakeTimers();
+      const browser = { on: vi.fn(), pages: vi.fn(async () => [{}]) };
+      const connect = vi.fn(async () => browser);
+      vi.doMock('puppeteer-core', () => ({ default: { connect } }));
+      vi.doMock('electron', () => ({ app: { getPath: () => 'C:/test-user-data' } }));
+      vi.doMock('../main/utils/logger', () => ({
+        default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      }));
+      const childProcess = createRequire(import.meta.url)(
+        'child_process'
+      ) as typeof import('node:child_process');
+      const firstProcess = new EventEmitter();
+      const spawn = vi
+        .spyOn(childProcess, 'spawn')
+        .mockReturnValueOnce(firstProcess as ReturnType<typeof childProcess.spawn>)
+        .mockReturnValueOnce(new EventEmitter() as ReturnType<typeof childProcess.spawn>);
+      const { ChromeManager } = await import('../main/chrome-manager');
+      const manager = new ChromeManager();
+      const startup = manager as unknown as {
+        getChromePath: () => string;
+        cleanupSessionFiles: (directory: string) => void;
+        pickDebugPort: () => Promise<number>;
+        waitForPortFree: () => Promise<void>;
+        isPortInUse: (port: number) => Promise<boolean>;
+      };
+      vi.spyOn(startup, 'getChromePath').mockReturnValue(process.execPath);
+      vi.spyOn(startup, 'cleanupSessionFiles').mockImplementation(() => undefined);
+      vi.spyOn(startup, 'pickDebugPort').mockResolvedValue(9333);
+      vi.spyOn(startup, 'waitForPortFree').mockResolvedValue();
+      const probe = vi.spyOn(startup, 'isPortInUse').mockResolvedValue(false);
+
+      const failed = manager.launchForLogin('about:blank');
+      await vi.advanceTimersByTimeAsync(0);
+      const exitReason = process.platform === 'win32' ? '0x80000003' : '2147483651';
+      if (event === 'error') firstProcess.emit('error', new Error('spawn EACCES'));
+      else firstProcess.emit('exit', 0x80000003, null);
+      await vi.advanceTimersByTimeAsync(500);
+      await expect(failed).resolves.toEqual({
+        success: false,
+        message:
+          event === 'error'
+            ? '启动失败: spawn EACCES'
+            : `启动失败: 登录浏览器进程提前退出（${exitReason}）`,
+      });
+      expect(connect).not.toHaveBeenCalled();
+
+      probe.mockResolvedValue(true);
+      const retried = manager.launchForLogin('about:blank');
+      await vi.advanceTimersByTimeAsync(500);
+      await expect(retried).resolves.toMatchObject({ success: true });
+      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(spawn.mock.calls[1][1]).toEqual(spawn.mock.calls[0][1]);
+      expect(connect).toHaveBeenCalledWith({
+        browserURL: 'http://127.0.0.1:9333',
+        protocolTimeout: 60000,
+      });
+    }
+  );
+
   it.each([1, 2])(
     'cleans session files only for app-managed profiles (slot %i)',
     async slotIndex => {

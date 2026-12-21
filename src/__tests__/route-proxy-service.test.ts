@@ -1,5 +1,6 @@
 import { EventEmitter } from 'events';
 import { Readable } from 'stream';
+import { CLAUDE_DESKTOP_CONFIG_PROFILE_ID } from '../shared/types/config-file-profile';
 import type { GlobalModelRoute } from '../shared/types/route-proxy';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -432,13 +433,18 @@ describe('route-proxy-service endpoint classification', () => {
 
   it.each([
     ['POST', '/v1/messages', 'generation-convertible'],
+    ['POST', '/v1/messages/', 'generation-convertible'],
     ['POST', '/v1/responses', 'generation-convertible'],
+    ['POST', '/v1/responses/', 'generation-convertible'],
     ['POST', '/v1/chat/completions', 'generation-convertible'],
+    ['POST', '/v1/chat/completions/', 'generation-convertible'],
     ['POST', '/v1/messages/count_tokens', 'stateless-native-only'],
+    ['POST', '/v1/messages/count_tokens/', 'stateless-native-only'],
     ['POST', '/v1/messages/batches', 'stateful-unsupported'],
     ['GET', '/v1/messages/batches/batch_1/results', 'stateful-unsupported'],
     ['DELETE', '/v1/messages/batches/batch_1', 'stateful-unsupported'],
     ['GET', '/v1/responses/resp_1', 'stateful-native'],
+    ['GET', '/v1/responses/resp_1/', 'stateful-native'],
     ['DELETE', '/v1/responses/resp_1', 'stateful-native'],
     ['POST', '/v1/responses/resp_1/cancel', 'stateful-native'],
     ['GET', '/v1/responses/resp_1/input_items', 'stateful-native'],
@@ -629,19 +635,28 @@ describe('route-proxy-service endpoint classification', () => {
     expect(findMatchingRule.mock.calls[0]?.[1]).toBe('openai-chat-completions');
   });
 
-  it('handles root HEAD probes without authentication', async () => {
-    vi.clearAllMocks();
-    const request = createJsonRequest('/', {}, null) as Parameters<typeof handleRequest>[0] & {
-      method: string;
-    };
-    request.method = 'HEAD';
-    const response = createMockResponse();
+  it.each([
+    { method: 'HEAD', path: '/', remoteAddress: '::1', statusCode: 204, logged: false },
+    { method: 'HEAD', path: '/probe', remoteAddress: '127.0.0.1', statusCode: 404, logged: false },
+    { method: 'HEAD', path: '/probe', remoteAddress: '192.0.2.1', statusCode: 404, logged: true },
+    { method: 'POST', path: '/probe', remoteAddress: '::1', statusCode: 404, logged: true },
+  ])(
+    'keeps diagnostics for $method $path from $remoteAddress without logging local HEAD probes as model requests',
+    async ({ method, path, remoteAddress, statusCode, logged }) => {
+      vi.clearAllMocks();
+      const request = createJsonRequest(path, {}, null);
+      request.method = method;
+      Object.assign(request.socket, { remoteAddress });
+      const response = createMockResponse();
 
-    await handleRequest(request, response);
+      await handleRequest(request, response);
 
-    expect(response.statusCode).toBe(204);
-    expect(resolveChannels).not.toHaveBeenCalled();
-  });
+      expect(response.statusCode).toBe(statusCode);
+      expect(resolveChannels).not.toHaveBeenCalled();
+      expect(recordRouteRequest).toHaveBeenCalledTimes(logged ? 1 : 0);
+      expectSingleRequestDiagnostics({ statusCode, attemptCount: 0, termination: 'completed' });
+    }
+  );
 
   it('serves the local model registry without an upstream request', async () => {
     vi.clearAllMocks();
@@ -1676,29 +1691,39 @@ describe('route-proxy-service session channel binding end to end', () => {
     }
   );
 
-  it.each(['DSH', 'Codex', 'Claude Code', 'OpenCode', 'Grok Build', 'Pi', 'Generic'])(
-    'rejects a missing session ID for %s without claiming or changing cards',
-    async name => {
-      vi.clearAllMocks();
-      const routing = setupSessionRoute({
-        waiting: { ...liveInstance('waiting'), routingState: 'armed', routeKey: undefined },
-      });
-      vi.mocked(findConfigFileProfileByRouteApiKey).mockResolvedValue({
-        id: 'profile-test',
-        name,
-      } as never);
-      const before = structuredClone(routing.sessionRouting);
-      const response = createMockResponse();
-      await handleRequest(
-        createJsonRequest('/v1/messages', { authorization: 'Bearer sk-route' }, { messages: [] }),
-        response
-      );
-      expect(response.statusCode).toBe(409);
-      expect(JSON.parse(response.body)).toMatchObject({ error: 'session_identity_required' });
-      expect(httpRawRequest).not.toHaveBeenCalled();
-      expect(routing.sessionRouting).toEqual(before);
-    }
-  );
+  it.each([
+    'DSH',
+    'Codex',
+    'Claude Code',
+    'Claude Desktop',
+    'OpenCode',
+    'Grok Build',
+    'Pi',
+    'Generic',
+  ])('rejects a missing session ID for %s without claiming or changing cards', async name => {
+    vi.clearAllMocks();
+    const routing = setupSessionRoute({
+      waiting: { ...liveInstance('waiting'), routingState: 'armed', routeKey: undefined },
+    });
+    const profileId = name === 'Claude Desktop' ? CLAUDE_DESKTOP_CONFIG_PROFILE_ID : 'profile-test';
+    vi.mocked(findConfigFileProfileByRouteApiKey).mockResolvedValue({
+      id: profileId,
+      name,
+    } as never);
+    const before = structuredClone(routing.sessionRouting);
+    const response = createMockResponse();
+    await handleRequest(
+      createJsonRequest('/v1/messages', { authorization: 'Bearer sk-route' }, { messages: [] }),
+      response
+    );
+    expect(response.statusCode).toBe(409);
+    expect(JSON.parse(response.body)).toMatchObject({ error: 'session_identity_required' });
+    expect(recordRouteRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ profileId, statusCode: 409 })
+    );
+    expect(httpRawRequest).not.toHaveBeenCalled();
+    expect(routing.sessionRouting).toEqual(before);
+  });
 
   it('separates native DSH sessions and reuses each card without taking settings from the old client fallback', async () => {
     vi.clearAllMocks();
@@ -12079,6 +12104,20 @@ describe('route-proxy-service upstream request target', () => {
       url: 'https://anyrouter.top/v1/messages?beta=true',
       host: 'anyrouter.top',
     });
+  });
+
+  it('preserves repeated request query parameters while replacing base duplicates', () => {
+    const target = buildUpstreamRequestUrl(
+      'https://provider.example.com/api?base=1&shared=base',
+      '/v1/responses?shared=client&tag=one&tag=two',
+      'codex',
+      undefined,
+      'sk-upstream-key'
+    );
+
+    expect(target.url).toBe(
+      'https://provider.example.com/api/v1/responses?base=1&shared=client&tag=one&tag=two'
+    );
   });
 
   it.each([

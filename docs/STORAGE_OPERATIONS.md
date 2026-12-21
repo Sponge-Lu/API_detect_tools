@@ -11,6 +11,7 @@
 ## 修改契约
 
 - 查询 load-config 返回 storageVersion。preload 保存原始已发出的快照（有上限），比较 UI 草稿后发送 config:commands 的按 ID patch/group/order/settings 命令；服务端严格校验字段并在队列内部检查版本。
+- 站点详情单独提交 site.patch。服务端在写入队列中检查数据代际、站点 ID 和所改字段的原值，允许无关修改推进配置版本。
 - custom-cli-config:commands 使用独立 scope；route 稳定命令经统一 IPC 版本守卫。卡片采用原有逐卡 revision 和预览文件指纹；恢复时卡片 revision 单调递增，旧卡片草稿不能应用。
 - 旧 save-config 和 custom-cli-config:save 在数据库模式明确拒绝。兼容 facade 只供主进程业务协调，不能重新通过 preload 暴露整表覆盖。
 - Electron contextBridge 不会把主进程对参数的修改带回 Renderer，也不会保留 Error 自定义属性。保存返回 canonicalConfig，Renderer 在成功后接收服务端 ID/版本；失败保留草稿，按错误消息/结构化结果提示。错误代码不能假定穿过 rejected IPC 后仍在 Error.code 上。

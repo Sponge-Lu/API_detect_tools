@@ -191,7 +191,8 @@ export const useConfigStore = create<ConfigState>()((set, get) => ({
     if (!config) return;
     set({ saving: true });
     try {
-      await saveAppConfig(config);
+      const saved = await saveAppConfig(config);
+      if (get().config === config) set({ config: saved });
       sessionEventLog.success('sites', '站点配置已保存');
     } catch (error) {
       Logger.error('保存配置失败:', error);

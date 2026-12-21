@@ -69,6 +69,44 @@ beforeEach(() => {
   config.commit.mockResolvedValue(undefined);
 });
 
+it('lets Claude Desktop select any model in the local route catalog', async () => {
+  const config = api();
+  config.load.mockResolvedValue([
+    makeProfile({
+      id: 'example:claude-desktop',
+      name: 'Claude Desktop',
+      isExample: true,
+      builtin: { clientType: 'claudeDesktop', version: 6, fingerprint: 'test' },
+    }),
+  ]);
+  config.getTargetCatalog.mockResolvedValue([
+    { ...LOCAL_ROUTE_CATALOG[0], allModels: ['claude-sonnet-4-6', 'deepseek-v4-pro'] },
+  ]);
+
+  render(<ConfigProfilesSection />);
+  const card = await screen.findByLabelText('Claude Desktop 配置卡片');
+  await act(async () => {
+    fireEvent.click(card);
+  });
+
+  expect(screen.getByDisplayValue('本地路由')).toHaveAttribute('readonly');
+  expect(screen.getByLabelText('Claude Desktop 文件路径')).toHaveAttribute('readonly');
+  const modelSelect = screen.getByLabelText('Claude Desktop 模型');
+  const modelPicker = within(modelSelect);
+  expect(modelPicker.getByRole('option', { name: '选择模型' })).toBeInTheDocument();
+  expect(modelPicker.queryByRole('option', { name: '自动发现模型' })).not.toBeInTheDocument();
+  const previewButton = screen.getByRole('button', { name: '预览写入' });
+  expect(previewButton).toBeDisabled();
+  expect(modelPicker.getByRole('option', { name: 'claude-sonnet-4-6' })).toBeInTheDocument();
+  expect(modelPicker.getByRole('option', { name: 'deepseek-v4-pro' })).toBeInTheDocument();
+  await act(async () => {
+    fireEvent.change(modelSelect, { target: { value: 'deepseek-v4-pro' } });
+  });
+  expect(modelSelect).toHaveValue('deepseek-v4-pro');
+  expect(previewButton).toBeEnabled();
+  expect(screen.queryByRole('button', { name: '覆盖' })).toBeNull();
+});
+
 describe('DSH builtin configuration card', () => {
   function setup(overrides: Partial<DshRoutingStatus> = {}) {
     const card = makeProfile({

@@ -1,5 +1,6 @@
 import path from 'path';
 import fs from 'fs';
+import { spawnSync } from 'node:child_process';
 import Logger from '../utils/logger';
 
 /**
@@ -30,6 +31,24 @@ const BUILD_OS_NAME: Record<string, string> = {
 
 /** 下载成功后由 fetch:chromium 写入的版本标记文件名 */
 const VERSION_MARKER = 'VERSION';
+
+let preparedWindowsSandboxDirectory: string | undefined;
+
+function prepareWindowsSandbox(directory: string): void {
+  if (preparedWindowsSandboxDirectory === directory) return;
+  preparedWindowsSandboxDirectory = directory;
+  // 安装或复制后可能缺少 AppContainer ACL，只授权读取和执行内置浏览器资源。
+  const result = spawnSync(
+    path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'icacls.exe'),
+    [directory, '/grant', '*S-1-15-2-1:(OI)(CI)(RX)', '*S-1-15-2-2:(OI)(CI)(RX)', '/Q'],
+    { encoding: 'utf8', windowsHide: true }
+  );
+  if (result.error || result.status !== 0) {
+    // 只读安装目录可能已从父目录继承所需权限，仍允许启动。
+    const detail = result.error?.message || result.stderr?.trim() || result.status;
+    Logger.warn('[BrowserRuntime] 无法配置内置 Chromium 的沙箱访问权限:', detail);
+  }
+}
 
 /** 各平台可执行文件的相对路径候选（按 Chrome for Testing 解包布局） */
 const EXECUTABLE_CANDIDATES: Record<string, string[]> = {
@@ -102,8 +121,10 @@ export function resolveBundledBrowserPath(): string | null {
   const dirName = `${osName}-${process.arch}`;
   for (const base of [packagedChromiumBase(), repoChromiumBase()]) {
     if (!base) continue;
-    const found = resolveInPlatformDir(path.join(base, dirName));
+    const directory = path.join(base, dirName);
+    const found = resolveInPlatformDir(directory);
     if (found) {
+      if (process.platform === 'win32') prepareWindowsSandbox(directory);
       Logger.info(`🔍 [BrowserRuntime] 已解析内置浏览器: ${found}`);
       return found;
     }

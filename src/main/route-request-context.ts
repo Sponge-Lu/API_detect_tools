@@ -101,6 +101,7 @@ export class RouteRequestContext {
       requestId: this.requestId,
       attempt: 0,
       cliType: initialCliType,
+      sourceEndpoint: diagnostic.path,
       canonicalModel: null,
       requestKind: 'inference',
     };
@@ -127,6 +128,7 @@ export class RouteRequestContext {
       profileId: this.logContext.profileId,
       modelSelectionSource: this.logContext.modelSelectionSource,
       globalModelRouteId: this.logContext.globalModelRouteId,
+      sourceEndpoint: this.logContext.sourceEndpoint,
       requestSelectionStartedAt: this.startedAt,
       agentId: this.agentId,
       agentName: this.agentName,

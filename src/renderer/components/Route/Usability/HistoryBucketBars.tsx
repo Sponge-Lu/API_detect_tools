@@ -6,7 +6,7 @@
  */
 
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, Dispatch, SetStateAction } from 'react';
+import type { CSSProperties } from 'react';
 import {
   getRouteHistoryEndpointLabel,
   normalizeRouteHistoryEndpoint,
@@ -14,8 +14,8 @@ import {
   type HistoryEndpointTrack,
 } from '../../../../shared/types/route-proxy';
 import { useUIStore } from '../../../store/uiStore';
+import { useHistoryTracks } from './SiteHistory';
 
-export const HISTORY_POLL_INTERVAL_MS = 60_000;
 export const HISTORY_TOTAL_ENDPOINT = '__all__';
 const BUCKET_SIZE_MS = 2 * 60 * 60 * 1000;
 const TIME_WINDOW_MS = 2 * 24 * 60 * 60 * 1000;
@@ -39,7 +39,7 @@ function getBucketStartTime(timestamp: number): number {
 }
 
 function buildEmptyBuckets(now = Date.now()): HistoryBucket[] {
-  const oldestBucketStart = getBucketStartTime(now - TIME_WINDOW_MS);
+  const oldestBucketStart = getBucketStartTime(now) + BUCKET_SIZE_MS - TIME_WINDOW_MS;
   return Array.from({ length: BUCKET_COUNT }, (_, index) => {
     const bucketStart = oldestBucketStart + index * BUCKET_SIZE_MS;
     return {
@@ -116,28 +116,6 @@ function aggregateHistoryTracks(tracks: HistoryEndpointTrack[]): HistoryBucket[]
   })).sort((left, right) => left.bucketStart - right.bucketStart);
 }
 
-function areHistoryBucketsEqual(left: HistoryBucket[], right: HistoryBucket[]): boolean {
-  if (left.length !== right.length) return false;
-  return left.every((bucket, index) => {
-    const other = right[index];
-    return (
-      bucket.bucketStart === other.bucketStart &&
-      bucket.bucketEnd === other.bucketEnd &&
-      bucket.successRate === other.successRate &&
-      bucket.routeCount === other.routeCount
-    );
-  });
-}
-
-function setBucketsIfChanged(
-  setBuckets: Dispatch<SetStateAction<HistoryBucket[]>>,
-  nextBuckets: HistoryBucket[]
-) {
-  setBuckets(currentBuckets =>
-    areHistoryBucketsEqual(currentBuckets, nextBuckets) ? currentBuckets : nextBuckets
-  );
-}
-
 function padTimePart(value: number): string {
   return value.toString().padStart(2, '0');
 }
@@ -212,70 +190,24 @@ export const HistoryBucketBars = memo(function HistoryBucketBars({
   accountId,
   miniature = false,
 }: HistoryBucketBarsProps) {
-  const selectedEndpoint = useUIStore(state => state.historyTargetEndpoint);
-  const [tracks, setTracks] = useState<HistoryEndpointTrack[]>([]);
-  const [buckets, setBuckets] = useState<HistoryBucket[]>(() => buildEmptyBuckets());
-
-  useEffect(() => {
-    let cancelled = false;
-    let pollTimer: ReturnType<typeof setInterval> | null = null;
-
-    const loadTracks = async () => {
-      const routeApi = window.electronAPI?.route;
-      if (!routeApi?.getHistoryBuckets) {
-        if (!cancelled) setTracks([]);
-        return;
-      }
-
-      try {
-        const response = await routeApi.getHistoryBuckets({
-          window: '48h',
-          bucketSize: '2h',
-          siteId,
-          accountId,
-        });
-        if (!cancelled) {
-          setTracks(response?.success ? normalizeHistoryTracks(response.data) : []);
-        }
-      } catch {
-        if (!cancelled) setTracks([]);
-      }
-    };
-
-    void loadTracks();
-    pollTimer = setInterval(() => {
-      if (!cancelled) void loadTracks();
-    }, HISTORY_POLL_INTERVAL_MS);
-
-    return () => {
-      cancelled = true;
-      if (pollTimer) clearInterval(pollTimer);
-    };
-  }, [accountId, siteId]);
+  const selectedEndpoint =
+    useUIStore(state => state.historyTargetEndpoint) ?? HISTORY_TOTAL_ENDPOINT;
+  const history = useHistoryTracks(siteId, accountId);
+  const tracks = useMemo(() => normalizeHistoryTracks(history), [history]);
 
   const visibleTrack = useMemo<HistoryEndpointTrack>(() => {
     if (selectedEndpoint === HISTORY_TOTAL_ENDPOINT) {
       return { targetEndpoint: '总计', buckets: aggregateHistoryTracks(tracks) };
     }
-    if (tracks.length === 0) {
-      return {
-        targetEndpoint: selectedEndpoint || '暂无端点数据',
+    return (
+      tracks.find(track => track.targetEndpoint === selectedEndpoint) ?? {
+        targetEndpoint: selectedEndpoint,
         buckets: buildEmptyBuckets(),
-      };
-    }
-
-    if (selectedEndpoint) {
-      const selectedTrack = tracks.find(track => track.targetEndpoint === selectedEndpoint);
-      if (selectedTrack) return selectedTrack;
-      return { targetEndpoint: selectedEndpoint, buckets: buildEmptyBuckets() };
-    }
-
-    return tracks[0];
+      }
+    );
   }, [selectedEndpoint, tracks]);
 
-  useEffect(() => {
-    setBucketsIfChanged(setBuckets, normalizeBuckets(visibleTrack.buckets));
-  }, [visibleTrack]);
+  const buckets = useMemo(() => normalizeBuckets(visibleTrack.buckets), [visibleTrack]);
 
   const barHeight = miniature ? 8 : 13;
   const endpointDescription = useMemo(() => {

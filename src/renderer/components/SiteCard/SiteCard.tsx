@@ -131,9 +131,10 @@ export const SiteCard = React.memo(
     // 模型数量计算
     const modelCount = useMemo(() => {
       const uniqueApiModelCount = new Set(siteResult?.models ?? []).size;
+      if (siteResult?.modelsOnly) return uniqueApiModelCount;
       const pricingModelCount = modelPricing?.data ? Object.keys(modelPricing.data).length : 0;
       return Math.max(uniqueApiModelCount, pricingModelCount);
-    }, [siteResult?.models, modelPricing]);
+    }, [siteResult?.models, siteResult?.modelsOnly, modelPricing]);
 
     // 用于 refreshMessage 匹配的 key
     const effectiveCardKey = cardKeyProp || site.name;

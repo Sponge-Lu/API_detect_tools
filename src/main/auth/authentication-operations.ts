@@ -7,12 +7,14 @@ import {
 } from './api-key-policy';
 import { ChromeManager } from '../chrome-manager';
 
-import type { SiteAccount } from '../types/token';
+import type { ApiKeyInfo, InitializedSiteAccount } from '../../shared/types/site';
 
 import Logger from '../utils/logger';
 import { runOnPageQueue } from '../utils/page-exec-queue';
 import { getSiteTypeProfile } from '../site-type-registry';
 import { detectSiteType } from '../site-type-detector';
+import { httpGet } from '../utils/http-client';
+import type { LocalStorageData } from '../browser-runtime/page-auth';
 
 import type { TokenRequestContext, InitializeSiteAccountOptions } from './token-contracts';
 
@@ -34,6 +36,111 @@ export interface TokenOperationContext {
     accessToken: string
   ): Promise<void>;
   resolveSub2ApiUserId(data: any): string | undefined;
+}
+
+interface AccessTokenUser {
+  id?: number;
+  user_id?: number;
+  userId?: number;
+  uid?: number;
+  user_ID?: number;
+  username?: string;
+  name?: string;
+  display_name?: string;
+  displayName?: string;
+  nickname?: string;
+  login?: string;
+  user_name?: string;
+}
+
+type AccessTokenUserResponse = AccessTokenUser & { data?: AccessTokenUser };
+
+async function fetchUserDataWithAccessToken(
+  baseUrl: string,
+  siteType: InitializeSiteAccountOptions['siteType'],
+  accessToken: string,
+  onStatus?: (status: string) => void
+): Promise<LocalStorageData> {
+  const cleanBaseUrl = baseUrl.replace(/\/$/, '');
+  const endpoints = getSiteTypeProfile(siteType).initializationUserEndpoints;
+  let lastError: unknown;
+
+  for (const endpoint of endpoints) {
+    try {
+      const response = await httpGet<AccessTokenUserResponse>(`${cleanBaseUrl}${endpoint}`, {
+        headers: {
+          Accept: 'application/json, text/plain, */*',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+          'Cache-Control': 'no-store',
+          Pragma: 'no-cache',
+        },
+        timeout: 10000,
+      });
+      const data = parseAccessTokenUserData(response.data);
+      if (data.userId) {
+        let systemName = data.systemName;
+        try {
+          const statusResponse = await httpGet(`${cleanBaseUrl}/api/status`, {
+            headers: {
+              Accept: 'application/json, text/plain, */*',
+              Authorization: `Bearer ${accessToken}`,
+              'Cache-Control': 'no-store',
+              Pragma: 'no-cache',
+            },
+            timeout: 10000,
+          });
+          systemName =
+            statusResponse.data?.data?.system_name ||
+            statusResponse.data?.data?.systemName ||
+            statusResponse.data?.data?.site_name ||
+            statusResponse.data?.data?.name ||
+            statusResponse.data?.system_name ||
+            statusResponse.data?.systemName ||
+            systemName;
+        } catch (error) {
+          Logger.warn('⚠️ [TokenService] 使用手动 Access Token 获取站点名称失败', error);
+        }
+        onStatus?.('已使用 Access Token 获取账户信息');
+        return { ...data, accessToken, systemName, dataSource: 'api' };
+      }
+      lastError = new Error('响应中缺少用户ID');
+    } catch (error) {
+      lastError = error;
+      Logger.warn(`⚠️ [TokenService] 使用手动 Access Token 请求 ${endpoint} 失败`, error);
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('无法使用 Access Token 获取用户信息');
+}
+
+function parseAccessTokenUserData(payload: AccessTokenUserResponse): LocalStorageData {
+  const userData = payload?.data && typeof payload.data === 'object' ? payload.data : payload;
+  if (!userData || typeof userData !== 'object') {
+    throw new Error('响应格式不正确');
+  }
+
+  return {
+    userId:
+      userData.id ||
+      userData.user_id ||
+      userData.userId ||
+      userData.uid ||
+      userData.user_ID ||
+      null,
+    username:
+      userData.username ||
+      userData.name ||
+      userData.display_name ||
+      userData.displayName ||
+      userData.nickname ||
+      userData.login ||
+      userData.user_name ||
+      null,
+    systemName: null,
+    accessToken: null,
+    dataSource: 'api',
+  };
 }
 export async function requestAccessTokenInPage(
   dependencies: TokenOperationContext,
@@ -92,7 +199,7 @@ export async function initializeSiteAccount(
   maxWaitTime: number = 600000,
   onStatus?: (status: string) => void,
   options?: InitializeSiteAccountOptions
-): Promise<SiteAccount> {
+): Promise<InitializedSiteAccount> {
   Logger.info('🚀 [TokenService] ========== 开始初始化站点账号 ==========');
   Logger.info('📍 [TokenService] 站点URL:', baseUrl);
   Logger.info('⏳ [TokenService] 等待登录:', waitForLogin ? '是' : '否');
@@ -108,16 +215,20 @@ export async function initializeSiteAccount(
     let siteProfile = getSiteTypeProfile(siteType);
     Logger.info('🧭 [TokenService] 已识别站点类型:', siteType, siteTypeDetection);
 
-    // 步骤1: 从localStorage获取核心数据（支持API回退）
-    Logger.info('📖 [TokenService] 步骤1: 读取用户数据（localStorage优先，API回退）...');
-    onStatus?.('正在检测登录状态...');
-    const localData = await dependencies.chromeManager.getLocalStorageData(
-      baseUrl,
-      waitForLogin,
-      maxWaitTime,
-      onStatus,
-      { loginMode, siteType }
+    // 步骤1: 优先使用用户手动提供的 Token，否则沿用浏览器登录流程
+    Logger.info('📖 [TokenService] 步骤1: 获取用户数据...');
+    onStatus?.(
+      options?.accessToken ? '正在使用 Access Token 获取用户信息...' : '正在检测登录状态...'
     );
+    const localData = options?.accessToken?.trim()
+      ? await fetchUserDataWithAccessToken(baseUrl, siteType, options.accessToken.trim(), onStatus)
+      : await dependencies.chromeManager.getLocalStorageData(
+          baseUrl,
+          waitForLogin,
+          maxWaitTime,
+          onStatus,
+          { loginMode, siteType }
+        );
     const resolvedBaseUrl = localData.resolvedBaseUrl || baseUrl;
 
     if (siteTypeDetection.detectionMethod === 'fallback' && localData.siteTypeHint) {
@@ -150,7 +261,7 @@ export async function initializeSiteAccount(
     );
 
     // 步骤2: 如果没有access_token，尝试创建
-    let accessToken = localData.accessToken;
+    let accessToken = options?.accessToken?.trim() || localData.accessToken;
 
     if (!accessToken) {
       if (siteProfile.accessTokenMode !== 'create-if-missing') {
@@ -189,7 +300,7 @@ export async function initializeSiteAccount(
       Logger.info('✅ [TokenService] 使用已有的access_token');
     }
 
-    let apiKeys: any[] | undefined;
+    let apiKeys: ApiKeyInfo[] | undefined;
     let primaryApiKey = '';
 
     if (siteType === 'sub2api') {
@@ -219,12 +330,7 @@ export async function initializeSiteAccount(
     // 步骤3: 构建SiteAccount对象
     const now = Date.now();
     const siteName = localData.systemName || new URL(resolvedBaseUrl).hostname;
-    const siteAccount: SiteAccount & {
-      supportsCheckIn?: boolean;
-      canCheckIn?: boolean;
-      api_key?: string;
-      api_keys?: any[];
-    } = {
+    const siteAccount: InitializedSiteAccount = {
       id: `account_${now}_${Math.random().toString(36).substring(2, 11)}`,
       name: siteName,
       url: resolvedBaseUrl,

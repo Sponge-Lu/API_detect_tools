@@ -41,6 +41,7 @@ import { createNavigatedPage, onceRelease } from './browser-runtime/page-lifecyc
  */
 
 import puppeteer, { Browser, Page } from 'puppeteer-core';
+import type { ChildProcess } from 'node:child_process';
 import * as path from 'path';
 import * as fs from 'fs';
 import { net, session as electronSession, type CookiesSetDetails, type Session } from 'electron';
@@ -634,20 +635,23 @@ export class ChromeManager {
   /**
    * 等待端口就绪
    */
-  private async waitForPortReady(port: number, maxWait: number = 30000): Promise<void> {
+  private async waitForPortReady(port: number, signal?: AbortSignal): Promise<void> {
+    const maxWait = 30000;
     const startTime = Date.now();
 
     while (Date.now() - startTime < maxWait) {
+      signal?.throwIfAborted();
+      let isReady = false;
       try {
-        const isReady = await this.isPortInUse(port);
-        if (isReady) {
-          Logger.info(`✅ [ChromeManager] 端口 ${port} 已就绪`);
-          await new Promise(resolve => setTimeout(resolve, 500)); // 额外等待稳定
-          return;
-        }
-        await new Promise(resolve => setTimeout(resolve, 200));
+        isReady = await this.isPortInUse(port);
       } catch (e) {
         // 继续等待
+      }
+      await new Promise(resolve => setTimeout(resolve, isReady ? 500 : 200));
+      signal?.throwIfAborted();
+      if (isReady) {
+        Logger.info(`✅ [ChromeManager] 端口 ${port} 已就绪`);
+        return;
       }
     }
 
@@ -760,6 +764,8 @@ export class ChromeManager {
     options?: { userDataDir?: string; profileDirectory?: string },
     behavior?: { preserveSession?: boolean }
   ): Promise<{ success: boolean; message: string }> {
+    let chromeProcess: ChildProcess | undefined;
+    let browser: Browser | undefined;
     try {
       Logger.info('🚀 [ChromeManager] 启动独立登录浏览器...');
 
@@ -786,7 +792,7 @@ export class ChromeManager {
         this.cleanupSessionFiles(userDataDir);
       }
 
-      const { spawn } = require('child_process');
+      const { spawn } = require('child_process') as typeof import('node:child_process');
       const args = [
         `--remote-debugging-port=${debugPort}`,
         `--user-data-dir=${userDataDir}`,
@@ -802,17 +808,22 @@ export class ChromeManager {
         url,
       ];
 
-      const chromeProcess = spawn(chromePath, args, {
-        encoding: 'utf8',
+      chromeProcess = spawn(chromePath, args, {
         stdio: ['ignore', 'ignore', 'ignore'],
       });
-      chromeProcess.on('error', (error: any) => {
-        Logger.error('❌ [ChromeManager] 登录浏览器进程错误:', error.message);
+      const startup = new AbortController();
+      chromeProcess.on('error', error => startup.abort(error));
+      chromeProcess.once('exit', (code, signal) => {
+        const reason =
+          code !== null && process.platform === 'win32'
+            ? `0x${(code >>> 0).toString(16).padStart(8, '0')}`
+            : (signal ?? code);
+        startup.abort(new Error(`登录浏览器进程提前退出（${reason}）`));
       });
 
-      await this.waitForPortReady(debugPort);
+      await this.waitForPortReady(debugPort, startup.signal);
 
-      const browser = await puppeteer.connect({
+      browser = await puppeteer.connect({
         browserURL: `http://127.0.0.1:${debugPort}`,
         protocolTimeout: 60000,
       });
@@ -823,8 +834,8 @@ export class ChromeManager {
         await new Promise(r => setTimeout(r, 500));
         pages = await browser.pages();
       }
+      startup.signal.throwIfAborted();
       if (pages.length === 0) {
-        browser.disconnect();
         throw new Error('浏览器已启动但没有打开的页面');
       }
 
@@ -854,7 +865,14 @@ export class ChromeManager {
       return { success: true, message: '浏览器已启动，请在浏览器中完成登录' };
     } catch (error: any) {
       Logger.error('❌ [ChromeManager] 启动登录浏览器失败:', error.message);
-      this.cleanupLoginBrowser();
+      browser?.disconnect();
+      if (
+        chromeProcess?.pid &&
+        chromeProcess.exitCode === null &&
+        chromeProcess.signalCode === null
+      ) {
+        this.killProcessTree(chromeProcess);
+      }
       return { success: false, message: `启动失败: ${error.message}` };
     }
   }

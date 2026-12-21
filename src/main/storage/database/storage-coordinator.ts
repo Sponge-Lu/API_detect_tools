@@ -9,8 +9,11 @@ export type { StableScope, StateVersion } from '../../../shared/types/app-storag
 
 export class StorageConflictError extends Error {
   readonly code = 'CONFLICT';
-  constructor(readonly currentVersion: StateVersion) {
-    super('Stored data changed; reload before saving');
+  constructor(
+    readonly currentVersion: StateVersion,
+    message = 'Stored data changed; reload before saving'
+  ) {
+    super(message);
   }
 }
 

@@ -87,7 +87,11 @@ async function main() {
   compileMainProcess();
   const preview = process.argv.includes('--preview');
   const devServerUrl = preview ? '' : await waitForDevServer();
-  const env = { ...process.env, API_HUB_DEV_SERVER_URL: devServerUrl };
+  const env = {
+    ...process.env,
+    API_HUB_DEV_SERVER_URL: devServerUrl,
+    ELECTRON_ENABLE_STACK_DUMPING: process.env.ELECTRON_ENABLE_STACK_DUMPING || '1',
+  };
   delete env.ELECTRON_RUN_AS_NODE;
 
   const electronProcess = spawn(electronBinary, [projectRoot], {
@@ -110,8 +114,14 @@ async function main() {
     process.exit(1);
   });
 
-  electronProcess.on('exit', code => {
-    process.exit(code ?? 0);
+  electronProcess.on('exit', (code, signal) => {
+    if (!electronProcess.killed && (code !== 0 || signal)) {
+      const reason = signal
+        ? `signal ${signal}`
+        : `code ${code} (0x${(code >>> 0).toString(16).padStart(8, '0')})`;
+      console.error(`[dev-main] Electron exited with ${reason}`);
+    }
+    process.exit(code ?? (signal ? 1 : 0));
   });
 }
 

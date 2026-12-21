@@ -1,4 +1,9 @@
-import { SITE_EDIT_FIELDS, type ConfigCommand } from '../../shared/types/config-commands';
+import {
+  SITE_EDIT_FIELDS,
+  SITE_META_FIELDS,
+  type ConfigCommand,
+  type SiteMetaUpdates,
+} from '../../shared/types/config-commands';
 import { parseStateVersion } from '../../shared/types/app-storage-contract';
 import type { UnifiedSite } from '../../shared/types/site';
 import { unifiedConfigManager } from '../unified-config-manager';
@@ -45,11 +50,18 @@ export async function applyConfigCommands(input: unknown): Promise<void> {
   )
     throw new Error('Invalid command batch');
   const commands = batch.commands as ConfigCommand[];
+  const isSitePatch = commands.length === 1 && commands[0]?.type === 'site.patch';
   const storage = getApplicationStorage();
   if (!storage) throw new Error('Application database is not initialized');
   await unifiedConfigManager.mutateConfig(async () => {
     const current = storage.coordinator.version('app-config');
-    if (JSON.stringify(version) !== JSON.stringify(current))
+    if (isSitePatch && version.generation !== current.generation)
+      throw new StorageConflictError(current, '应用数据已恢复，请重新打开站点详情后再保存');
+    if (
+      version.generation !== current.generation ||
+      version.revision > current.revision ||
+      (!isSitePatch && version.revision !== current.revision)
+    )
       throw new StorageConflictError(current);
     const config = await unifiedConfigManager.getConfig();
     // Groups must exist before site moves; removals run after those moves.
@@ -68,15 +80,33 @@ export async function applyConfigCommands(input: unknown): Promise<void> {
       switch (command.type) {
         case 'group.upsert':
           break;
-        case 'site.upsert': {
-          exact(command, ['type', 'id', 'fields', 'create']);
+        case 'site.upsert':
+        case 'site.patch': {
+          const isPatch = command.type === 'site.patch';
+          if (isPatch && !isSitePatch) throw new Error('Site patch must be submitted alone');
+          exact(command, ['type', 'id', 'fields', isPatch ? 'previous' : 'create']);
           const id = identity(command.id);
           const fields = object(command.fields);
-          exact(fields, [...SITE_EDIT_FIELDS]);
+          exact(fields, [...(isPatch ? SITE_META_FIELDS : SITE_EDIT_FIELDS)]);
           const existing = config.sites.find(site => site.id === id);
-          if (command.create === true ? existing : !existing)
-            throw new Error('Site existence changed; reload before saving');
-          if (typeof command.create !== 'boolean') throw new Error('Invalid create flag');
+          if (isPatch) {
+            const previous = object(command.previous);
+            const keys = Object.keys(fields) as (keyof SiteMetaUpdates)[];
+            exact(previous, keys);
+            if (!existing) throw new StorageConflictError(current, '该站点已删除，请关闭站点详情');
+            if (Object.keys(previous).length !== keys.length)
+              throw new Error('Missing original site fields');
+            if (keys.some(key => existing[key] !== previous[key]))
+              throw new StorageConflictError(
+                current,
+                '所编辑的站点字段已更新，请重新打开站点详情后再保存'
+              );
+            if (!keys.length) break;
+          } else {
+            if (command.create === true ? existing : !existing)
+              throw new Error('Site existence changed; reload before saving');
+            if (typeof command.create !== 'boolean') throw new Error('Invalid create flag');
+          }
           const updates = Object.fromEntries(
             Object.entries(fields).map(([key, value]) => [
               key === 'system_token' ? 'access_token' : key,

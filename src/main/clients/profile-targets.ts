@@ -8,7 +8,11 @@ import type {
 import { normalizeConfigFileAuthMode } from '../../shared/types/config-file-profile';
 import { normalizeCliTargetProtocol } from '../../shared/types/cli-config';
 
-import { BUILTIN_GROUP_IDS, isApiKeyActive } from '../../shared/types/site';
+import {
+  BUILTIN_GROUP_IDS,
+  getCachedDetectionModels,
+  isApiKeyActive,
+} from '../../shared/types/site';
 import { isDshConfigProfile } from '../../shared/config/dsh-client-config';
 
 import { resolveDshProfileConfig } from '../dsh-config-file-profile';
@@ -163,7 +167,7 @@ export async function getConfigFileTargetCatalog(): Promise<ConfigFileTargetCata
     for (const account of unifiedConfigManager.getAccountsBySiteId(site.id)) {
       const allModels = Array.from(
         new Set([
-          ...(account.cached_data?.models || []),
+          ...getCachedDetectionModels(account.cached_data),
           ...(account.local_api_keys || []).flatMap(key => key.models),
         ])
       ).filter(Boolean);

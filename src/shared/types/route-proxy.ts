@@ -206,7 +206,16 @@ export interface RouteSessionRoutingConfig {
   recentWindowHours?: number;
   historyRetentionDays?: number;
   overrideRetentionDays?: number;
+  /**
+   * 兜底闲置归档阈值（小时）：对话已结束的卡片即时回收，
+   * 这条只兜底收不到结束信号的卡片。0 表示不做时间兜底。
+   */
+  autoArchiveIdleHours?: number;
 }
+
+/** 兜底闲置归档的默认阈值与上限（小时）。 */
+export const ROUTE_SESSION_AUTO_ARCHIVE_DEFAULT_IDLE_HOURS = 24;
+export const ROUTE_SESSION_AUTO_ARCHIVE_MAX_IDLE_HOURS = 24 * 90;
 
 export const DEFAULT_ROUTE_SESSION_EXTRACTION_RULES: RouteSessionExtractionRule[] = [
   {
@@ -310,6 +319,7 @@ export const DEFAULT_ROUTE_SESSION_ROUTING_CONFIG: RouteSessionRoutingConfig = {
   recentWindowHours: 24,
   historyRetentionDays: 30,
   overrideRetentionDays: 90,
+  autoArchiveIdleHours: ROUTE_SESSION_AUTO_ARCHIVE_DEFAULT_IDLE_HOURS,
 };
 
 /** Pattern 匹配类型 */
@@ -749,6 +759,15 @@ export interface HistoryEndpointTrack {
   buckets: HistoryBucket[];
 }
 
+export interface RouteHistorySnapshot {
+  endpoints: string[];
+  tracksByScope: Record<string, HistoryEndpointTrack[]>;
+}
+
+export function historyScopeKey(siteId: string, accountId = ''): string {
+  return JSON.stringify([siteId, accountId]);
+}
+
 /** History 时间桶查询参数 */
 export interface RouteHistoryBucketsQuery {
   window: '48h';
@@ -805,6 +824,7 @@ export interface RouteRequestLogItem {
   agentName?: string;
   /** 命中的会话路由实例，用于渲染层对应卡片编号 */
   routeInstanceId?: string;
+  sourceEndpoint?: string;
   targetProtocol?: CliTargetProtocol;
   targetEndpoint?: string;
   requestedModel?: string | null;
@@ -996,8 +1016,8 @@ export interface RoutingConfig {
 // ============= 默认值 =============
 
 export const DEFAULT_ROUTE_PROXY_SERVER_CONFIG: RouteProxyServerConfig = {
-  // 默认关闭，只有用户显式启动后才监听本地端口并接管请求。
-  enabled: false,
+  // 默认开启，应用启动后即可使用本地路由代理。
+  enabled: true,
   host: '127.0.0.1',
   port: 3210,
   unifiedApiKey: '',

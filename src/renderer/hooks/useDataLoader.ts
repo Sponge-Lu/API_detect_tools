@@ -20,6 +20,7 @@
 import { useCallback } from 'react';
 import Logger from '../utils/logger';
 import type { Config } from '../../shared/types/renderer-config';
+import { getCachedDetectionModels } from '../../shared/types/site';
 import type { DetectionResult, DetectionCacheData } from '../../shared/types/site';
 import type { CliConfig } from '../store/detectionStore';
 import type { SiteInfo } from '../../shared/types/config-detection';
@@ -41,7 +42,8 @@ function toDetectionResult(
     accountId,
     status: cache.status || '成功',
     error: cache.error,
-    models: cache.models || [],
+    models: getCachedDetectionModels(cache),
+    modelsOnly: cache.models_only !== undefined,
     balance: cache.balance,
     todayUsage: cache.today_usage,
     todayPromptTokens: cache.today_prompt_tokens,

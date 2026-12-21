@@ -8,6 +8,8 @@ import type {
   SessionRecordConnector,
 } from '../../shared/types/config-file-profile';
 import {
+  CLAUDE_DESKTOP_CONFIG_PROFILE_ID,
+  CONFIG_FILE_BUILTIN_TYPES,
   DEFAULT_CONFIG_FILE_AUTH_MODE,
   DEFAULT_CONFIG_FILE_REPLACEMENT_TOKENS,
   isAgentLogoId,
@@ -25,6 +27,7 @@ import { getBuiltinClientConfigTemplates } from '../../shared/config/builtin-cli
 import { isDshConfigProfile } from '../../shared/config/dsh-client-config';
 
 import { createDshConfigFileProfile } from '../dsh-config-file-profile';
+import { buildClaudeDesktopProfileFiles } from './claude-desktop-profile';
 
 export const DEFAULT_TOKENS = DEFAULT_CONFIG_FILE_REPLACEMENT_TOKENS;
 
@@ -71,20 +74,24 @@ export function profileFingerprint(profile: Pick<ConfigFileProfile, 'name' | 'fi
 }
 
 export function createBuiltinConfigFileProfile(
-  clientType: BuiltinCliType,
+  clientType: BuiltinCliType | 'claudeDesktop',
   authMode: ConfigFileAuthMode,
   now: number
 ): ConfigFileProfile {
-  const id = BUILTIN_CLI_IDS[clientType];
-  const files = getBuiltinClientConfigTemplates(clientType, authMode).map((file, index) => ({
-    id: `${id}:file:${index + 1}`,
-    path: file.path,
-    template: file.content,
-    format: file.format,
-  }));
+  const id =
+    clientType === 'claudeDesktop' ? CLAUDE_DESKTOP_CONFIG_PROFILE_ID : BUILTIN_CLI_IDS[clientType];
+  const files =
+    clientType === 'claudeDesktop'
+      ? buildClaudeDesktopProfileFiles()
+      : getBuiltinClientConfigTemplates(clientType, authMode).map((file, index) => ({
+          id: `${id}:file:${index + 1}`,
+          path: file.path,
+          template: file.content,
+          format: file.format,
+        }));
   const profile: ConfigFileProfile = {
     id,
-    name: BUILTIN_NAMES[clientType],
+    name: clientType === 'claudeDesktop' ? 'Claude Desktop' : BUILTIN_NAMES[clientType],
     authMode,
     files,
     sessionRecordConnectors: [],
@@ -108,6 +115,7 @@ export function createDefaultConfigFileProfiles(now = Date.now()): ConfigFilePro
     ...BUILTIN_CLI_TYPES.map(clientType =>
       createBuiltinConfigFileProfile(clientType, DEFAULT_CONFIG_FILE_AUTH_MODE, now)
     ),
+    createBuiltinConfigFileProfile('claudeDesktop', DEFAULT_CONFIG_FILE_AUTH_MODE, now),
     createDshConfigFileProfile(now),
   ];
 }
@@ -278,8 +286,7 @@ export function normalizeProfile(profile: ConfigFileProfile): ConfigFileProfile 
         : undefined,
     isExample: profile.isExample === true,
     builtin:
-      profile.builtin &&
-      [...BUILTIN_CLI_TYPES, 'deepseekHarness'].includes(profile.builtin.clientType)
+      profile.builtin && CONFIG_FILE_BUILTIN_TYPES.includes(profile.builtin.clientType)
         ? {
             clientType: profile.builtin.clientType,
             version: Math.max(1, Number(profile.builtin.version) || 1),
@@ -306,6 +313,7 @@ export function upgradeBuiltinProfiles(profiles: ConfigFileProfile[]): ConfigFil
     const authMode = normalizeConfigFileAuthMode(profile.authMode);
     const latest = createBuiltinConfigFileProfile(clientType, authMode, Date.now());
     const isUntouchedLegacy =
+      clientType !== 'claudeDesktop' &&
       !profile.builtin &&
       profile.files.length === 1 &&
       profile.files[0].path === LEGACY_SIMPLIFIED_EXAMPLES[clientType].path &&

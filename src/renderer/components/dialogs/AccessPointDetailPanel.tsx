@@ -48,6 +48,7 @@ import {
   type RouteAuthScheme,
 } from '../../../shared/types/site';
 import type { CustomCliConfig } from '../../../shared/types/custom-cli-config';
+import { SITE_META_FIELDS, type SiteMetaUpdates } from '../../../shared/types/config-commands';
 import type { DetectionResult } from '../../../shared/types/renderer-config';
 import {
   CLI_TARGET_PROTOCOLS,
@@ -102,7 +103,7 @@ export interface AccountInfo {
   user_id: string;
   username?: string;
   access_token?: string;
-  status: string;
+  status?: string;
   auth_source: AccountAuthSource | 'browser' | 'custom-cli';
   browser_profile_path?: string;
   automation_slot?: number;
@@ -152,15 +153,7 @@ export interface AccessPointDetailPanelProps {
   onOpenCreateTokenDialog?: (site: SiteConfig) => void;
   onRefreshToken?: (site: SiteConfig, token: any, index: number) => void;
   onDeleteToken?: (site: SiteConfig, token: any, index: number) => void;
-  onSaveSiteMeta?: (
-    siteId: string,
-    updates: Partial<
-      Pick<
-        SiteConfig,
-        'name' | 'url' | 'site_type' | 'group' | 'extra_links' | 'force_enable_checkin'
-      >
-    >
-  ) => void | Promise<void>;
+  onSaveSiteMeta?: (siteId: string, updates: SiteMetaUpdates) => void | Promise<void>;
   onSaveAccount?: (
     accountId: string,
     updates: Partial<
@@ -415,9 +408,11 @@ export function AccessPointDetailPanel({
   const [revealedLocalKeys, setRevealedLocalKeys] = useState<Record<string, string>>({});
   const [refreshingLocalKeyId, setRefreshingLocalKeyId] = useState<string | null>(null);
   const localModelProjection = useMemo(() => {
-    const models = Array.from(
-      new Set([...(siteResult?.models || []), ...localApiKeys.flatMap(item => item.models)])
-    );
+    const models = siteResult?.modelsOnly
+      ? siteResult.models
+      : Array.from(
+          new Set([...(siteResult?.models || []), ...localApiKeys.flatMap(item => item.models)])
+        );
     const pricingData = { ...(modelPricing?.data || {}) };
     const projectedUserGroups = { ...userGroups };
     for (const item of localApiKeys) {
@@ -841,15 +836,18 @@ export function AccessPointDetailPanel({
     setManagedInfoError('');
     try {
       if (isManagedSiteMetaDirty && data.site.id && onSaveSiteMeta) {
-        await onSaveSiteMeta(data.site.id, {
-          name: normalizedSiteDraft.name,
-          url: normalizedSiteDraft.url,
-          site_type: normalizedSiteDraft.site_type,
-          group: normalizedSiteDraft.group,
-          extra_links: normalizedSiteDraft.extra_links || undefined,
-          force_enable_checkin: normalizedSiteDraft.force_enable_checkin,
-        });
-        setManagedSiteDraft(normalizedSiteDraft);
+        const changes = Object.fromEntries(
+          SITE_META_FIELDS.filter(
+            key => normalizedSiteDraft[key] !== savedManagedSiteDraft[key]
+          ).map(key => [
+            key,
+            key === 'extra_links'
+              ? normalizedSiteDraft[key] || undefined
+              : normalizedSiteDraft[key],
+          ])
+        );
+        if (Object.keys(changes).length) await onSaveSiteMeta(data.site.id, changes);
+        else setManagedSiteDraft(normalizedSiteDraft);
       }
       if (currentAccount && data.site.id && isBrowserProfileDirty && onBindBrowserProfile) {
         await onBindBrowserProfile(data.site.id, currentAccount.id, selectedBrowserProfileId);
@@ -878,6 +876,7 @@ export function AccessPointDetailPanel({
     onSaveAccount,
     onSaveSiteMeta,
     savedManagedAccountDraft,
+    savedManagedSiteDraft,
     selectedBrowserProfileId,
   ]);
 

@@ -1,5 +1,9 @@
 import type { Config } from './renderer-config';
+import type { StateVersion } from './app-storage-contract';
+import type { SiteMetaPatch } from './config-commands';
 import type {
+  ApiResponse,
+  InitializedSiteAccount,
   SiteConfig,
   DetectionResult,
   AccountBrowserProfileOptions,
@@ -13,6 +17,7 @@ import type {
   RouteAnalyticsObjectStatsQuery,
   RouteAnalyticsWindowQuery,
   RouteHistoryBucketsQuery,
+  RouteHistorySnapshot,
   HistoryEndpointTrack,
   RoutePathStateResetParams,
   RouteRequestLogItem,
@@ -60,6 +65,7 @@ import type {
 export interface ElectronAPI {
   loadConfig: () => Promise<Config>;
   saveConfig: (config: Config) => Promise<Config | void>;
+  saveSiteMetadata: (version: StateVersion, patch: SiteMetaPatch) => Promise<Config>;
   sites?: {
     add: (site: SiteConfig) => Promise<{ success: boolean; data?: SiteConfig; error?: string }>;
     update: (
@@ -69,6 +75,7 @@ export interface ElectronAPI {
     delete: (id: string) => Promise<{ success: boolean; error?: string }>;
   };
   launchChromeForLogin: (url: string) => Promise<{ success: boolean; message: string }>;
+  onSiteInitStatus?: (callback: (status: string) => void) => () => void;
   closeBrowser: () => Promise<void>;
   closeLoginBrowser: () => Promise<void>;
   appData?: {
@@ -95,7 +102,13 @@ export interface ElectronAPI {
   ) => Promise<DetectionResult>;
   openUrl: (url: string) => Promise<void>;
   getAllAccounts: () => Promise<any[]>;
-  token?: any;
+  token?: {
+    initializeSite: (
+      baseUrl: string,
+      accessToken?: string
+    ) => Promise<ApiResponse<InitializedSiteAccount>>;
+    [key: string]: any;
+  };
   storage?: any;
   theme?: {
     save: (themeMode: ThemeMode) => Promise<{ success: boolean }>;
@@ -518,6 +531,7 @@ export interface ElectronAPI {
           | 'recentWindowHours'
           | 'historyRetentionDays'
           | 'overrideRetentionDays'
+          | 'autoArchiveIdleHours'
         >
       >
     ) => Promise<{ success: boolean; error?: string }>;
@@ -538,6 +552,11 @@ export interface ElectronAPI {
       params?: RouteRequestLogQuery
     ) => Promise<{ success: boolean; data?: RouteRequestLogItem[]; error?: string }>;
     clearRequestLogs: () => Promise<{ success: boolean; error?: string }>;
+    getHistorySnapshot: () => Promise<{
+      success: boolean;
+      data?: RouteHistorySnapshot;
+      error?: string;
+    }>;
     getHistoryBuckets: (
       query: RouteHistoryBucketsQuery
     ) => Promise<{ success: boolean; data?: HistoryEndpointTrack[]; error?: string }>;

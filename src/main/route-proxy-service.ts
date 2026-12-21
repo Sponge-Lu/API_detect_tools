@@ -1839,12 +1839,13 @@ export async function handleRequest(
   res: http.ServerResponse
 ): Promise<void> {
   const pathname = getRequestPathname(req.url);
+  const method = (req.method || 'GET').toUpperCase();
   const initialCliType =
     detectMarkedRouteCliType(req.headers) ?? detectCliTypeFromPath(pathname) ?? 'codex';
   const requestId = nextRequestId(initialCliType);
   const ctx = new RouteRequestContext(req, res, initialCliType, {
     requestId,
-    method: normalizeRouteDiagnosticCategory((req.method || 'GET').toUpperCase(), [
+    method: normalizeRouteDiagnosticCategory(method, [
       'GET',
       'HEAD',
       'POST',
@@ -1860,24 +1861,25 @@ export async function handleRequest(
   });
 
   const routing = unifiedConfigManager.getRoutingConfig();
-  if ((req.method || 'GET').toUpperCase() === 'HEAD' && pathname === '/') {
-    ctx.recordRequest({
-      ...ctx.logContext,
-      outcome: 'neutral',
-      statusCode: 204,
-    });
+  const isLocalHeadProbe = method === 'HEAD' && isLoopbackAddress(req.socket.remoteAddress);
+  if (method === 'HEAD' && pathname === '/') {
+    if (!isLocalHeadProbe) {
+      ctx.recordRequest({ ...ctx.logContext, outcome: 'neutral', statusCode: 204 });
+    }
     res.writeHead(204);
     res.end();
     return;
   }
   const endpointOperation = classifyRouteEndpointOperation(req.method, req.url);
   if (!endpointOperation) {
-    ctx.recordRequest({
-      ...ctx.logContext,
-      outcome: 'failure',
-      statusCode: 404,
-      error: 'unsupported_route',
-    });
+    if (!isLocalHeadProbe) {
+      ctx.recordRequest({
+        ...ctx.logContext,
+        outcome: 'failure',
+        statusCode: 404,
+        error: 'unsupported_route',
+      });
+    }
     writeRouteProxyJsonError(res, 404, 'unsupported_route', `No route handler for ${pathname}`);
     return;
   }
@@ -1947,6 +1949,7 @@ export async function handleRequest(
     targetLockCandidates[0]?.candidate.value || credentialResolution.candidates[0]?.value || '';
   const routeProfile =
     credentialResolution.status === 'resolved' ? credentialResolution.profile : null;
+  ctx.logContext.profileId = routeProfile?.id;
   if (
     credentialResolution.status === 'resolved' &&
     credentialResolution.unknownCandidates.length > 0
@@ -2370,7 +2373,6 @@ export async function handleRequest(
     reasoningEffort,
     canonicalModel,
     routingMode,
-    profileId: routeProfile?.id,
     globalModelRouteId: globalModelRoute?.id,
     modelSelectionSource: targetLock
       ? 'target-lock'
@@ -3676,6 +3678,10 @@ export function startProxyServer(): Promise<void> {
 
 async function startProxyListener(): Promise<void> {
   const routing = unifiedConfigManager.getRoutingConfig();
+  if (!routing.server.enabled) {
+    await stopProxyListener();
+    return;
+  }
   const { port, host } = routing.server;
   if (isRunning) {
     const address = proxyServer?.address();

@@ -182,6 +182,10 @@ describe('route session instance cards', () => {
   });
 
   it('edits global targets and custom effort independently from matching, and supports disable and delete', async () => {
+    mockConfig.modelRegistry.entries['model-b'] = {
+      ...mockConfig.modelRegistry.entries['model-a'],
+      canonicalName: 'model-b',
+    };
     mockConfig.globalModelRoutes = [globalCard()];
     mockList.mockResolvedValue({ success: true, data: [{ ...activeRoute(), modelId: 'model-b' }] });
     render(<RouteSessionSection mini />);
@@ -212,6 +216,66 @@ describe('route session instance cards', () => {
       expect(screen.queryByTestId('route-global-model-card-global-1')).not.toBeInTheDocument()
     );
     expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('removes deleted models from card options (mini=%s)', async mini => {
+    mockConfig.globalModelRoutes = [{ ...globalCard(), modelId: 'deleted-global' }];
+    mockConfig.clientRouting = {
+      stale: normalizeRouteClientRoutingConfig({ modelId: 'deleted-client' }),
+    };
+    mockList.mockResolvedValue({
+      success: true,
+      data: [activeRoute(), { ...armedRoute(), id: 'waiting' }],
+    });
+    const view = render(<RouteSessionSection mini={mini} />);
+    await screen.findByText('session-1');
+    const waitingSelect = screen.getByLabelText('waiting 路由模型');
+    expect(within(waitingSelect).getByRole('option', { name: 'model-a' })).toBeInTheDocument();
+    expect(within(waitingSelect).queryByRole('option', { name: /deleted/ })).toBeNull();
+
+    mockConfig = { ...mockConfig, modelRegistry: { ...mockConfig.modelRegistry, entries: {} } };
+    view.rerender(<RouteSessionSection mini={mini} />);
+    expect(within(waitingSelect).queryByRole('option', { name: 'model-a' })).toBeNull();
+    const activeSelect = screen.getByLabelText('route-1 路由模型');
+    expect(within(activeSelect).queryByText('model-a')).toBeNull();
+    expect(within(activeSelect).getByText('原模型已不可用，请重新选择')).toBeDisabled();
+    expect(mockUpdate).not.toHaveBeenCalled();
+
+    mockConfig = {
+      ...mockConfig,
+      modelRegistry: {
+        ...mockConfig.modelRegistry,
+        entries: {
+          'model-new': {
+            canonicalName: 'model-new',
+            aliases: [],
+            sources: [],
+            vendor: 'gpt',
+            hasOverride: false,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        },
+      },
+    };
+    view.rerender(<RouteSessionSection mini={mini} />);
+    fireEvent.change(activeSelect, { target: { value: 'model-new' } });
+    await waitFor(() =>
+      expect(mockUpdate).toHaveBeenCalledWith('route-1', { modelId: 'model-new' })
+    );
+  });
+
+  it('requires a current model before saving a global route with a deleted target', async () => {
+    mockConfig.globalModelRoutes = [{ ...globalCard(), modelId: 'deleted-global' }];
+    render(<RouteSessionSection />);
+    const card = await screen.findByTestId('route-global-model-card-global-1');
+    expect(within(card).queryByText('deleted-global')).toBeNull();
+    expect(within(card).getByText('原模型已不可用，请重新选择')).toBeDisabled();
+    fireEvent.click(within(card).getByRole('button', { name: '编辑 Grok Search' }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('button', { name: '保存' })).toBeDisabled();
+    fireEvent.change(within(dialog).getByLabelText('目标模型'), { target: { value: 'model-a' } });
+    expect(within(dialog).getByRole('button', { name: '保存' })).toBeEnabled();
   });
 
   it('creates an armed route card immediately when starting a new session route', async () => {

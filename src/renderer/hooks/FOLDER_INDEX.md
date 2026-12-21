@@ -20,10 +20,10 @@
 | **index.ts** | Hooks 导出入口 | 所有 Hooks 的统一导出 |
 | **useSiteGroups.ts** | 站点分组管理 | `{ groups, addGroup, deleteGroup, ... }` |
 | **useAutoRefresh.ts** | 自动刷新逻辑 | `{ isRefreshing, startRefresh, stopRefresh, ... }` |
-| **useSiteDetection.ts** | 站点检测；刷新失败写入站点结果，由名称旁的异常图标展示详情 | `{ results, isDetecting, detect, ... }` |
+| **useSiteDetection.ts** | 站点检测；刷新失败写入站点结果，由名称旁的异常图标展示详情；部分刷新提示仅模型已更新 | `{ results, isDetecting, detect, ... }` |
 | **useTokenManagement.ts** | Token 管理，支持站点 API Key 列表刷新、单个 API Key 状态刷新、创建与删除 | `{ refreshSiteApiKeys, handleRefreshToken, handleCreateTokenSubmit, handleDeleteToken }` |
 | **useCheckIn.ts** | 签到逻辑，基于已保存站点/账户配置生成批量签到目标，跳过 `unavailable` 分组，按站点类型打开手动签到页 | `{ canSignIn, isSigningIn, signIn, ... }` |
-| **useDataLoader.ts** | 数据加载，支持站点状态持久化、签到能力缓存回填与账户级 CLI 配置按 card key 回填 | `{ data, isLoading, error, reload, ... }` |
+| **useDataLoader.ts** | 数据加载，支持站点状态持久化、账户模型刷新结果和签到能力缓存回填，以及账户级 CLI 配置按 card key 回填 | `{ data, isLoading, error, reload, ... }` |
 | **useSiteDrag.ts** | 站点拖拽排序 | `{ draggedSite, onDragStart, onDrop, ... }` |
 | **useTheme.ts** | 主题管理（四套预设：Light / Dark / Modern / Modern Dark） | `{ theme, setTheme, ... }` |
 | **useUpdate.ts** | 应用更新检查与下载 | `{ hasUpdate, isChecking, checkUpdate, ... }` |

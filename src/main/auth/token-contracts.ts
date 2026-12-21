@@ -25,6 +25,7 @@ export type BrowserProfileLaunchOptions = {
 export type InitializeSiteAccountOptions = {
   loginMode?: boolean;
   siteType?: SiteType;
+  accessToken?: string;
 };
 export type RefreshAccountBasicInfoOptions = {
   profileOptions?: BrowserProfileLaunchOptions;

@@ -729,17 +729,35 @@ describe('UnifiedConfigManager', () => {
     expect(persisted.sites[0].name).toBe('Recovered Site');
   });
 
-  it('defaults a missing route server switch to disabled and preserves explicit choices', async () => {
+  it('defaults a missing route server switch to enabled and preserves explicit choices', async () => {
     const manager = await loadManager();
 
     await manager.saveConfig(createSampleConfig() as any);
-    expect(manager.getRoutingConfig().server.enabled).toBe(false);
+    expect(manager.getRoutingConfig().server.enabled).toBe(true);
 
     await manager.updateRouteServerConfig({ enabled: true });
     expect(manager.getRoutingConfig().server.enabled).toBe(true);
 
     await manager.updateRouteServerConfig({ enabled: false });
     expect(manager.getRoutingConfig().server.enabled).toBe(false);
+  });
+
+  it('defaults the switch to enabled when an older routing config omits it', async () => {
+    const { enabled: _enabled, ...server } = DEFAULT_ROUTING_CONFIG.server;
+    const rawConfig = {
+      ...createSampleConfig(),
+      routing: { ...DEFAULT_ROUTING_CONFIG, server },
+    };
+    await fs.writeFile(
+      path.join(userDataDir, 'config.json'),
+      JSON.stringify(rawConfig, null, 2),
+      'utf-8'
+    );
+
+    const manager = await loadManager();
+    await manager.loadConfig();
+
+    expect(manager.getRoutingConfig().server.enabled).toBe(true);
   });
 
   it('persists LAN mode and rejects unsupported listener addresses', async () => {

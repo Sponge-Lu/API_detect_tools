@@ -3,7 +3,11 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ConfigFileProfile } from '../shared/types/config-file-profile';
+import {
+  CLAUDE_DESKTOP_CONFIG_PROFILE_ID,
+  CONFIG_FILE_PROFILE_STORAGE_VERSION,
+  type ConfigFileProfile,
+} from '../shared/types/config-file-profile';
 import { BUILTIN_CLI_TYPES } from '../shared/types/cli-config';
 import { getBuiltinClientConfigTemplates } from '../shared/config/builtin-client-configs';
 import * as atomicJson from '../main/utils/atomic-json';
@@ -27,6 +31,7 @@ import {
   resolveConfigFileProfileValues,
   getSessionRecordCacheStats,
   loadConfigFileProfiles,
+  normalizeConfigPath,
   previewConfigFileProfile,
   previewConfigFileProfileRouteKeyRotation,
   previewConfigFileDirectEdit,
@@ -143,6 +148,118 @@ it('preserves the secret-free import marker and rejects apply until reconfigured
   await expect(fs.access(card.files[0].path)).rejects.toThrow();
 });
 
+describe('Claude Desktop configuration card', () => {
+  function createCard() {
+    const card = createDefaultConfigFileProfiles().find(
+      item => item.id === CLAUDE_DESKTOP_CONFIG_PROFILE_ID
+    )!;
+    card.localRouteCredential = { id: 'desktop-key', apiKey: 'sk-route-desktop', createdAt: 1 };
+    return card;
+  }
+
+  it('provisions the built-in card once when upgrading v4 storage', async () => {
+    mocks.userData = await createTempDirectory();
+    const storagePath = path.join(mocks.userData, 'config-file-profiles.json');
+    const existing = profile([path.join(mocks.userData, 'existing.json')]);
+    await fs.writeFile(storagePath, JSON.stringify({ version: 4, profiles: [existing] }), 'utf8');
+
+    const cards = await loadConfigFileProfiles();
+    expect(cards.map(item => item.id)).toEqual([existing.id, CLAUDE_DESKTOP_CONFIG_PROFILE_ID]);
+    expect(cards[1].files).toHaveLength(4);
+    expect(JSON.parse(await fs.readFile(storagePath, 'utf8')).version).toBe(
+      CONFIG_FILE_PROFILE_STORAGE_VERSION
+    );
+
+    await deleteConfigFileProfile({ profileId: CLAUDE_DESKTOP_CONFIG_PROFILE_ID });
+    expect((await loadConfigFileProfiles()).map(item => item.id)).toEqual([existing.id]);
+    expect(await restoreMissingBuiltinConfigFileProfiles()).toContainEqual(
+      expect.objectContaining({ id: CLAUDE_DESKTOP_CONFIG_PROFILE_ID })
+    );
+  });
+
+  it('safely applies and restores a gateway profile without replacing the configuration library', async () => {
+    mocks.userData = await createTempDirectory();
+    vi.stubEnv('LOCALAPPDATA', mocks.userData);
+    vi.stubEnv('USERPROFILE', mocks.userData);
+    vi.stubEnv('HOME', mocks.userData);
+    vi.stubEnv('XDG_CONFIG_HOME', mocks.userData);
+    const model = 'deepseek-v4-pro';
+    mocks.routing.modelRegistry.displayItems = [{ canonicalName: model }];
+    const card = createCard();
+    card.target.model = model;
+    await saveConfigFileProfiles([card]);
+    const [gateway, library, threepMode, mode] = card.files.map(file =>
+      normalizeConfigPath(file.path)
+    );
+    const originalMeta = {
+      appliedId: 'existing',
+      entries: [{ id: 'existing', name: 'My gateway' }],
+      version: 1,
+    };
+    await fs.mkdir(path.dirname(library), { recursive: true });
+    await fs.mkdir(path.dirname(mode), { recursive: true });
+    await fs.writeFile(library, JSON.stringify(originalMeta), 'utf8');
+    await fs.writeFile(mode, '{"deploymentMode":"1p","keep":true}', 'utf8');
+
+    await expect(
+      previewConfigFileProfile({ profileId: card.id, applyMode: 'overwrite' })
+    ).rejects.toThrow('合并写入');
+    const preview = await previewConfigFileProfile({ profileId: card.id });
+    expect(preview.files.every(file => file.changed)).toBe(true);
+    await expect(fs.access(gateway)).rejects.toThrow();
+
+    mocks.routing.server.port = 3242;
+    await expect(commitConfigFileProfile({ transactionId: preview.transactionId })).rejects.toThrow(
+      '路由配置已变化'
+    );
+    mocks.routing.server.port = 3210;
+    await commitConfigFileProfile({ transactionId: preview.transactionId });
+
+    expect(JSON.parse(await fs.readFile(gateway, 'utf8'))).toEqual({
+      inferenceProvider: 'gateway',
+      inferenceGatewayBaseUrl: 'http://127.0.0.1:3210',
+      inferenceGatewayAuthScheme: 'bearer',
+      inferenceGatewayApiKey: card.localRouteCredential!.apiKey,
+      inferenceModels: [model],
+    });
+    const meta = JSON.parse(await fs.readFile(library, 'utf8'));
+    expect(meta).toEqual({
+      ...originalMeta,
+      appliedId: path.basename(gateway, '.json'),
+      entries: [
+        ...originalMeta.entries,
+        { id: path.basename(gateway, '.json'), name: 'API Detect Tools' },
+      ],
+    });
+    expect(JSON.parse(await fs.readFile(mode, 'utf8'))).toEqual({
+      deploymentMode: '3p',
+      keep: true,
+    });
+    expect(JSON.parse(await fs.readFile(threepMode, 'utf8'))).toEqual({ deploymentMode: '3p' });
+    expect(
+      (await previewConfigFileProfile({ profileId: card.id })).files.every(file => !file.changed)
+    ).toBe(true);
+
+    const updatedCard = (await loadConfigFileProfiles())[0];
+    updatedCard.target.model = null;
+    await upsertConfigFileProfile({ profile: updatedCard, expectedRevision: updatedCard.revision });
+    await expect(previewConfigFileProfile({ profileId: card.id })).rejects.toThrow(
+      '请选择要写入 Claude Desktop 的模型'
+    );
+    expect(JSON.parse(await fs.readFile(gateway, 'utf8')).inferenceModels).toEqual([model]);
+
+    const libraryFile = { profileId: card.id, fileId: card.files[1].id };
+    const [backup] = await listSavedConfigFileBackups(libraryFile);
+    const restore = await previewConfigFileBackupRestore({
+      ...libraryFile,
+      backupId: backup.id,
+      expectedHash: backup.sha256,
+    });
+    await commitConfigFileProfile({ transactionId: restore.transactionId });
+    expect(JSON.parse(await fs.readFile(library, 'utf8'))).toEqual(originalMeta);
+  });
+});
+
 describe('DSH configuration card', () => {
   async function fixture(initialize = true) {
     const directory = await createTempDirectory();
@@ -177,13 +294,16 @@ describe('DSH configuration card', () => {
     await fs.writeFile(storagePath, JSON.stringify({ version: 3, profiles: [legacy] }), 'utf8');
     const upgraded = await loadConfigFileProfiles();
     const dsh = upgraded.find(isDshConfigProfile)!;
-    expect(upgraded).toHaveLength(1);
+    expect(upgraded).toHaveLength(2);
     expect(dsh.id).toBe(legacy.id);
     expect(dsh.localRouteCredential).toEqual(card.localRouteCredential);
     expect(dsh.credentialOnly).toBe(false);
     expect(dsh.files).toHaveLength(2);
-    expect((await loadConfigFileProfiles()).map(item => item.id)).toEqual([legacy.id]);
-    expect(await restoreMissingBuiltinConfigFileProfiles()).toHaveLength(5);
+    expect((await loadConfigFileProfiles()).map(item => item.id)).toEqual([
+      legacy.id,
+      CLAUDE_DESKTOP_CONFIG_PROFILE_ID,
+    ]);
+    expect(await restoreMissingBuiltinConfigFileProfiles()).toHaveLength(6);
     await expect(fs.access(card.files[0].path)).rejects.toThrow();
   });
 
@@ -752,7 +872,7 @@ describe('config file profile service', () => {
     expect(await fs.readFile(pathname, 'utf-8')).toBe('no placeholders');
   });
 
-  it('creates five default examples using the same profile and file schema', () => {
+  it('creates default examples using the same profile and file schema', () => {
     const defaults = createDefaultConfigFileProfiles(1);
     expect(defaults).toEqual(
       expect.arrayContaining([
@@ -760,10 +880,11 @@ describe('config file profile service', () => {
         expect.objectContaining({ name: 'Codex', isExample: true }),
         expect.objectContaining({ name: 'OpenCode', isExample: true }),
         expect.objectContaining({ name: 'Grok Build', isExample: true }),
+        expect.objectContaining({ name: 'Claude Desktop', isExample: true }),
         expect.objectContaining({ name: 'DeepSeek Harness', isExample: true }),
       ])
     );
-    expect(defaults.map(item => item.files.length)).toEqual([2, 2, 2, 1, 2]);
+    expect(defaults.map(item => item.files.length)).toEqual([2, 2, 2, 1, 4, 2]);
     const codexTemplate = defaults.find(item => item.name === 'Codex')?.files[0].template;
     expect(codexTemplate).toContain('wire_api = "responses"');
     expect(codexTemplate).toContain('web_search = "disabled"');

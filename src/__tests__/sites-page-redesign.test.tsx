@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { Children, isValidElement, StrictMode, type ReactElement, type ReactNode } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_COLUMN_WIDTHS } from '../shared/constants';
+import { historyScopeKey } from '../shared/types/route-proxy';
 import { SiteListHeader } from '../renderer/components/SiteListHeader';
 import { SiteCard, SiteCardActions, SiteCardDetails } from '../renderer/components/SiteCard';
 import { SiteCardHeader } from '../renderer/components/SiteCard/SiteCardHeader';
@@ -31,6 +32,17 @@ const baseSite: SiteConfig = {
   notes: '',
   extra_links: 'https://fuel.example.com',
   force_enable_checkin: true,
+};
+
+const primaryAccount = {
+  id: 'account-1',
+  site_id: 'site-1',
+  account_name: 'Primary',
+  user_id: '1',
+  access_token: '',
+  auth_source: 'manual' as const,
+  created_at: 1,
+  updated_at: 1,
 };
 
 function buildSiteCardProps(overrides: Record<string, unknown> = {}) {
@@ -217,6 +229,7 @@ describe('sites page redesign', () => {
   });
   beforeEach(() => {
     localStorage.removeItem('panel-active-tab');
+    window.electronAPI.saveConfig = vi.fn().mockResolvedValue(undefined);
     window.electronAPI.openUrl = vi.fn().mockResolvedValue(undefined);
     window.electronAPI.browserProfile.openSite = vi.fn().mockResolvedValue({ success: true });
     useConfigStore.setState({
@@ -250,6 +263,10 @@ describe('sites page redesign', () => {
       eventHistory: [],
     });
     (window.electronAPI as any).route.getHistoryBuckets = vi.fn(() => new Promise(() => {}));
+    window.electronAPI.route!.getHistorySnapshot = vi.fn().mockResolvedValue({
+      success: true,
+      data: { endpoints: [], tracksByScope: {} },
+    });
     (window.electronAPI as any).accounts.list = vi
       .fn()
       .mockResolvedValue({ success: true, data: [] });
@@ -307,12 +324,17 @@ describe('sites page redesign', () => {
     expect(source).not.toContain('<Play className="w-4 h-4"');
   });
 
-  it('opens and saves site refresh settings from the Sites page header', async () => {
-    const saveConfig = vi.fn().mockResolvedValue(undefined);
+  it('uses the saved sort revision when saving refresh settings without reloading', async () => {
+    const storageVersion = { scope: 'app-config' as const, generation: 'test', revision: 1 };
+    const saveConfig = vi.fn(async config => ({
+      ...config,
+      storageVersion: { ...storageVersion, revision: config.storageVersion.revision + 1 },
+    }));
     window.electronAPI.saveConfig = saveConfig;
 
     useConfigStore.setState({
       config: {
+        storageVersion,
         sites: [],
         settings: {
           timeout: 30,
@@ -330,6 +352,17 @@ describe('sites page redesign', () => {
 
     render(<SitesPage setPageHeaderActions={setPageHeaderActions} />);
     await waitFor(() => expect(setPageHeaderActions).toHaveBeenCalled());
+    act(() => useUIStore.getState().toggleSort('balance'));
+    await waitFor(
+      () => expect(useConfigStore.getState().config?.storageVersion?.revision).toBe(2),
+      { timeout: 3000 }
+    );
+    expect(saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        storageVersion,
+        settings: expect.objectContaining({ sort: { field: 'balance', order: 'desc' } }),
+      })
+    );
 
     const settingsAction = findClickableAction(headerActions, '设置');
     expect(settingsAction).not.toBeNull();
@@ -349,11 +382,13 @@ describe('sites page redesign', () => {
       fireEvent.click(screen.getByText('保存设置'));
     });
 
-    expect(saveConfig).toHaveBeenCalledWith(
+    expect(saveConfig).toHaveBeenLastCalledWith(
       expect.objectContaining({
+        storageVersion: { ...storageVersion, revision: 2 },
         settings: expect.objectContaining({ timeout: 45, show_disabled: true }),
       })
     );
+    expect(useConfigStore.getState().config?.storageVersion?.revision).toBe(3);
   });
 
   it('keeps the site settings dialog open when saving site refresh settings fails', async () => {
@@ -579,6 +614,28 @@ describe('sites page redesign', () => {
     );
   });
 
+  it('groups accounts from the current snapshot and removes only deleted rows without list IPC', async () => {
+    const secondary = { ...primaryAccount, id: 'account-2', account_name: 'Secondary' };
+    const config = {
+      sites: [baseSite, { ...baseSite, id: 'site-2', name: 'Other Hub' }],
+      accounts: [primaryAccount, secondary],
+      settings: { timeout: 30, concurrent: false, show_disabled: true },
+      siteGroups: [{ id: 'default', name: '默认分组' }],
+    };
+    useConfigStore.setState({ config });
+    await act(async () => {
+      render(<SitesPage />);
+    });
+    expect(screen.getAllByTestId('site-card-row')).toHaveLength(3);
+    expect(screen.getByText('Primary')).toBeInTheDocument();
+    expect(screen.getByText('Secondary')).toBeInTheDocument();
+    act(() => useConfigStore.getState().setConfig({ ...config, accounts: [secondary] }));
+    expect(screen.getAllByTestId('site-card-row')).toHaveLength(2);
+    expect(screen.queryByText('Primary')).not.toBeInTheDocument();
+    expect(screen.getByText('Secondary')).toBeInTheDocument();
+    expect(window.electronAPI.accounts.list).not.toHaveBeenCalled();
+  });
+
   it.each(['managed', 'custom-cli'] as const)(
     'opens %s names in the system browser without opening the detail panel',
     async type => {
@@ -589,13 +646,10 @@ describe('sites page redesign', () => {
         configs: directConfigs,
         activeConfigId: null,
       });
-      window.electronAPI.accounts.list = vi.fn().mockResolvedValue({
-        success: true,
-        data: [{ id: 'account-1', account_name: 'Primary', auth_source: 'isolated_profile' }],
-      });
       useConfigStore.setState({
         config: {
           sites: type === 'managed' ? [site] : [],
+          accounts: type === 'managed' ? [primaryAccount] : [],
           settings: { timeout: 30, concurrent: false, show_disabled: true },
           siteGroups: [{ id: 'default', name: '默认分组' }],
         },
@@ -621,6 +675,49 @@ describe('sites page redesign', () => {
       expect(screen.queryByTestId('access-point-direct-save-button')).not.toBeInTheDocument();
     }
   );
+
+  it('saves only the fields edited in an open site detail and displays the canonical site', async () => {
+    const config = {
+      sites: [baseSite],
+      accounts: [primaryAccount],
+      settings: { timeout: 30, concurrent: false, show_disabled: true },
+      siteGroups: [{ id: 'default', name: '默认分组' }],
+      storageVersion: { scope: 'app-config' as const, generation: 'test', revision: 1 },
+    };
+    const backgroundSite = { ...baseSite, extra_links: 'https://refill.example.com' };
+    const saved = {
+      ...config,
+      sites: [{ ...backgroundSite, name: 'Edited Hub' }],
+      storageVersion: { ...config.storageVersion, revision: 3 },
+    };
+    const saveSiteMetadata = vi.fn().mockResolvedValue(saved);
+    window.electronAPI.saveSiteMetadata = saveSiteMetadata;
+    useConfigStore.setState({ config });
+    render(<SitesPage />);
+    await screen.findByText('Primary');
+    fireEvent.click(screen.getByTestId('site-card-row'));
+    fireEvent.change(await screen.findByRole('textbox', { name: '站点名称' }), {
+      target: { value: 'Edited Hub' },
+    });
+    act(() => {
+      useConfigStore.getState().setConfig({
+        ...config,
+        sites: [backgroundSite],
+        storageVersion: { ...config.storageVersion, revision: 2 },
+      });
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存更改' }));
+
+    await waitFor(() => expect(useConfigStore.getState().config).toEqual(saved));
+    expect(saveSiteMetadata).toHaveBeenCalledWith(config.storageVersion, {
+      id: baseSite.id,
+      fields: { name: 'Edited Hub' },
+      previous: { name: baseSite.name },
+    });
+    expect(screen.getByRole('textbox', { name: '加油站链接' })).toHaveValue(
+      backgroundSite.extra_links
+    );
+  });
 
   it('includes manually added models in direct custom CLI row summaries', async () => {
     const configWithManualModels = {
@@ -1524,13 +1621,7 @@ describe('sites page redesign', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存更改' }));
 
     await waitFor(() => expect(onSaveSiteMeta).toHaveBeenCalledTimes(1));
-    expect(onSaveSiteMeta).toHaveBeenCalledWith(
-      'site-1',
-      expect.objectContaining({
-        name: 'Claude Hub',
-        url: 'https://edited.example.com',
-      })
-    );
+    expect(onSaveSiteMeta).toHaveBeenCalledWith('site-1', { url: 'https://edited.example.com' });
   });
 
   it(
@@ -1717,23 +1808,102 @@ describe('sites page redesign', () => {
     expect(onRowClick).not.toHaveBeenCalled();
   });
 
-  it('uses the dedicated route history bucket IPC in HistoryBucketBars', () => {
-    const source = readFileSync(
-      join(process.cwd(), 'src/renderer/components/Route/Usability/HistoryBucketBars.tsx'),
-      'utf8'
-    );
-
-    expect(source).toContain('miniature ? 8 : 13');
-    expect(source).toContain('getHistoryBuckets');
-    expect(source).toContain("window: '48h'");
-    expect(source).toContain("bucketSize: '2h'");
-    expect(source).not.toContain('mapHistoryMode');
-    expect(source).not.toContain('mode:');
-    expect(source).not.toContain('config?.analytics?.buckets');
-    expect(source).not.toContain('useRouteStore');
+  it.each([1, 10, 30])('shares one History poll across the header and %i rows', async count => {
+    vi.useFakeTimers();
+    const route = window.electronAPI.route!;
+    const accounts = Array.from({ length: count }, (_, i) => ({
+      ...primaryAccount,
+      id: `account-${i + 1}`,
+      account_name: `Account ${i + 1}`,
+    }));
+    useConfigStore.setState({
+      config: {
+        sites: [baseSite],
+        accounts,
+        settings: { timeout: 30, concurrent: false, show_disabled: true },
+        siteGroups: [{ id: 'default', name: '默认分组' }],
+      },
+    });
+    const getSnapshot = vi.fn().mockResolvedValue({
+      success: true,
+      data: {
+        endpoints: ['/v1/custom'],
+        tracksByScope: {
+          [historyScopeKey('site-1', 'account-1')]: [
+            {
+              targetEndpoint: '/v1/custom',
+              buckets: [{ bucketStart: 0, bucketEnd: 7200000, routeCount: 4, successRate: 0.75 }],
+            },
+          ],
+        },
+      },
+    });
+    route.getHistorySnapshot = getSnapshot;
+    useUIStore.getState().setHistoryTargetEndpoint('/v1/custom');
+    try {
+      const view = render(
+        <StrictMode>
+          <SitesPage />
+        </StrictMode>
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const summaries = screen.getAllByTestId('history-bucket-bars-summary');
+      expect(summaries).toHaveLength(count);
+      expect(summaries[0]).toHaveTextContent('4次');
+      expect(summaries[0]).toHaveTextContent('75%');
+      for (const summary of summaries.slice(1)) expect(summary).toHaveTextContent('0次');
+      expect(useUIStore.getState().historyTargetEndpoint).toBe('/v1/custom');
+      expect(getSnapshot).toHaveBeenCalledTimes(1);
+      getSnapshot.mockRejectedValueOnce(new Error('read failed'));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(getSnapshot).toHaveBeenCalledTimes(2);
+      expect(window.electronAPI.saveConfig).not.toHaveBeenCalled();
+      expect(summaries[0]).toHaveTextContent('4次');
+      getSnapshot.mockResolvedValueOnce({
+        success: true,
+        data: { endpoints: [], tracksByScope: {} },
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(summaries[0]).toHaveTextContent('0次');
+      let completeOldRead!: (response: unknown) => void;
+      getSnapshot.mockReturnValueOnce(
+        new Promise(resolve => {
+          completeOldRead = resolve;
+        })
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      expect(getSnapshot).toHaveBeenCalledTimes(4);
+      expect(route.getHistoryBuckets).not.toHaveBeenCalled();
+      await act(async () => {
+        const config = useConfigStore.getState().config!;
+        useConfigStore.getState().setConfig({
+          ...config,
+          storageVersion: { scope: 'app-config', generation: 'restored', revision: 1 },
+        });
+      });
+      await act(async () => {
+        completeOldRead({ success: true, data: { endpoints: [], tracksByScope: {} } });
+      });
+      expect(getSnapshot).toHaveBeenCalledTimes(5);
+      expect(screen.getAllByTestId('history-bucket-bars-summary')[0]).toHaveTextContent('4次');
+      view.unmount();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(getSnapshot).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('fetches 24 two-hour history buckets through the route IPC bridge', async () => {
+    useUIStore.getState().setHistoryTargetEndpoint('/v1/responses');
     const getHistoryBuckets = vi.fn().mockResolvedValue({
       success: true,
       data: [
@@ -1794,6 +1964,7 @@ describe('sites page redesign', () => {
   });
 
   it('renders separate target endpoint tracks without CLI probing', async () => {
+    useUIStore.getState().setHistoryTargetEndpoint('/v1/messages');
     const getHistoryBuckets = vi.fn().mockResolvedValue({
       success: true,
       data: [
@@ -1841,6 +2012,18 @@ describe('sites page redesign', () => {
     expect(screen.getByRole('button', { name: '选择端点 OpenAI Chat' })).toBeInTheDocument();
   });
 
+  it.each([
+    ['/v1/messages', null],
+    ['/v1/responses', '/v1/responses'],
+  ])('migrates version 6 History selection %s to %s', async (previous, expected) => {
+    localStorage.setItem(
+      'api-hub-ui-storage',
+      JSON.stringify({ version: 6, state: { historyTargetEndpoint: previous } })
+    );
+    await useUIStore.persist.rehydrate();
+    expect(useUIStore.getState().historyTargetEndpoint).toBe(expected);
+  });
+
   it('switches the shared History track from endpoint buttons and uses a success-rate gradient', async () => {
     const endpointA = '/v1/messages';
     const endpointB = '/v1/responses';
@@ -1878,6 +2061,14 @@ describe('sites page redesign', () => {
     );
     expect(screen.queryByText('History')).not.toBeInTheDocument();
     expect(screen.queryByText('未知端点')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '选择端点 总计' })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+      expect(screen.getByTestId('history-bucket-bars-summary')).toHaveTextContent('12次');
+    });
+    fireEvent.click(endpointButtonA);
     await waitFor(() => expect(useUIStore.getState().historyTargetEndpoint).toBe(endpointA));
     expect(endpointButtonA).toHaveAttribute('aria-pressed', 'true');
 
@@ -2563,6 +2754,17 @@ describe('sites page redesign', () => {
     // CLI配置按钮已移到侧滑面板中
     expect(within(mainRow).queryByRole('button', { name: 'CLI配置' })).not.toBeInTheDocument();
     expect(within(mainRow).queryByText('CLI 工作台')).not.toBeInTheDocument();
+  });
+
+  it('shows the live model-only list even when cached pricing has more models', () => {
+    renderSiteCardDetails({
+      siteResult: { models: ['fresh-model'], modelsOnly: true },
+      modelPricing: { data: { 'old-model-a': {}, 'old-model-b': {} } },
+    });
+
+    expect(screen.getByText('fresh-model')).toBeInTheDocument();
+    expect(screen.queryByText('old-model-a')).not.toBeInTheDocument();
+    expect(screen.queryByText('old-model-b')).not.toBeInTheDocument();
   });
 
   it('shows sub2api string active API keys as enabled in site details', () => {

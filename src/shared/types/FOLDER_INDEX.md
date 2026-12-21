@@ -19,7 +19,7 @@
 |------|------|--------|
 | **site.ts** | 站点（含站点级 `proxy_url` 刷新代理）、账户接入点级上游协议、检测缓存与运行期快照类型 | Site, UnifiedSite, AccountCredential, SiteDailySnapshot, RuntimeCacheFile |
 | **endpoint-test.ts** | 手动上游端点测试目标、协议、API Key 选项、选择状态与结果 | EndpointTestTarget, EndpointTestProtocol, EndpointTestResult |
-| **route-proxy.ts** | 通用网关、客户端双模式设置、卡片钉住状态、请求路由来源、Responses affinity、模型映射、会话父子谱系和端点历史类型 | RoutingConfig, RouteClientRoutingConfig, RouteInstance, RouteRequestLogItem, HistoryEndpointTrack |
+| **route-proxy.ts** | 通用网关、客户端双模式设置、卡片钉住状态、请求路由来源、Responses affinity、模型映射、会话父子谱系和端点历史类型 | RoutingConfig, RouteClientRoutingConfig, RouteInstance, RouteRequestLogItem, HistoryEndpointTrack, RouteHistorySnapshot |
 | **config-file-profile.ts** | 版本化配置方案、DSH 专用设置、YAML 文件与恢复事务、含协议元数据的目标目录和对话记录扫描类型 | ConfigFileProfile, ConfigFileTargetCatalogEntry, ConfigFilePreviewTransaction, ConfigSessionRecordScanResult |
 | **dsh-integration.ts** | DeepSeek Harness 会话级路由接入的状态/漂移原因/请求与结果类型，含 DSH 侧常量（条目 id、provider id、凭据 ref） | DshRoutingStatus, DshDriftReason, EnableDshSessionRoutingInput, EnableDshSessionRoutingResult, DshActionResult |
 | **cli-config.ts** | 四种内置 CLI 的配置与目标协议类型 | BuiltinCliType, CliConfig, CLI_TARGET_PROTOCOLS |

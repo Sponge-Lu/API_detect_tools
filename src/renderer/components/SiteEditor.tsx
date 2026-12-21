@@ -15,7 +15,7 @@
 import { useState, useEffect } from 'react';
 import { resolveApiKeyForUse } from '../../shared/utils/apiConfig';
 import { X, Loader2, Globe, CheckCircle } from 'lucide-react';
-import type { SiteConfig } from "../../shared/types/renderer-config";
+import type { SiteConfig } from '../../shared/types/renderer-config';
 import { toast } from '../store/toastStore';
 import { AppInput } from './AppInput';
 import {
@@ -23,6 +23,7 @@ import {
   SITE_TYPE_LABELS,
   SITE_TYPES,
   type SiteType,
+  type InitializedSiteAccount,
   type AnyRouterAccountConfig,
   type AccountAuthSource,
   isAnyRouterSite,
@@ -43,6 +44,7 @@ interface ExistingSiteAccountContext {
   site: SiteConfig;
   username?: string;
   profilePath?: string;
+  authSource?: AccountAuthSource;
 }
 
 interface Props {
@@ -86,7 +88,7 @@ function buildInitialAutoInfo(site?: SiteConfig, editingAccount?: EditingAccount
   };
 }
 
-function extractDetectedApiKey(payload: any): string {
+function extractDetectedApiKey(payload: InitializedSiteAccount): string {
   const directApiKey = typeof payload?.api_key === 'string' ? payload.api_key.trim() : '';
   if (directApiKey) {
     return resolveApiKeyForUse(directApiKey, 'remote');
@@ -131,6 +133,7 @@ export function SiteEditor({
   const [error, setError] = useState('');
   const [statusMessage, setStatusMessage] = useState(''); // 动态状态消息
   const [showToken, setShowToken] = useState(false); // 控制令牌显示/隐藏
+  const [usedManualAccessToken, setUsedManualAccessToken] = useState(false);
   const isEditing = !!site; // 判断是否为编辑模式
   // 自动/手动共用的信息结构
   const [autoInfo, setAutoInfo] = useState(() => buildInitialAutoInfo(site, editingAccount));
@@ -163,7 +166,7 @@ export function SiteEditor({
 
   // 监听后端发送的状态更新事件
   useEffect(() => {
-    const cleanup = (window.electronAPI as any).onSiteInitStatus?.((status: string) => {
+    const cleanup = window.electronAPI.onSiteInitStatus?.((status: string) => {
       setStatusMessage(status);
     });
     return () => cleanup?.();
@@ -231,24 +234,49 @@ export function SiteEditor({
 
           setLoading(true);
           setError('');
-          setStatusMessage('正在启动隔离浏览器...');
+          setStatusMessage(
+            autoInfo.systemToken.trim()
+              ? '正在使用 Access Token 获取信息...'
+              : '正在启动隔离浏览器...'
+          );
           setStep('fetching');
 
           try {
-            const loginResult = await window.electronAPI.browserProfile?.loginIsolated(
-              existingSite.id,
-              finalUrl,
-              crypto.randomUUID()
-            );
-            if (!loginResult?.success || !loginResult.data) {
-              throw new Error(loginResult?.error || '隔离浏览器登录失败');
+            let username: string | undefined;
+            let profilePath: string | undefined;
+            let authSource: AccountAuthSource = 'isolated_profile';
+            let userId: string | number | undefined;
+            let accessToken: string | undefined;
+
+            if (autoInfo.systemToken.trim()) {
+              setUsedManualAccessToken(true);
+              setStatusMessage('正在使用 Access Token 获取信息...');
+              const result = await window.electronAPI.token?.initializeSite(
+                finalUrl,
+                autoInfo.systemToken.trim()
+              );
+              if (!result?.success || !result.data) {
+                throw new Error(result?.error || 'Access Token 无效或无法获取站点信息');
+              }
+              ({ user_id: userId, username, access_token: accessToken } = result.data);
+              authSource = 'manual';
+            } else {
+              setUsedManualAccessToken(false);
+              const loginResult = await window.electronAPI.browserProfile?.loginIsolated(
+                existingSite.id,
+                finalUrl,
+                crypto.randomUUID()
+              );
+              if (!loginResult?.success || !loginResult.data) {
+                throw new Error(loginResult?.error || '隔离浏览器登录失败');
+              }
+              ({ userId, username, accessToken, profilePath } = loginResult.data);
             }
 
             setStatusMessage('✅ 信息获取成功！');
 
-            const { userId, username, accessToken, profilePath } = loginResult.data;
             if (!userId) {
-              throw new Error('隔离浏览器登录结果中缺少用户ID');
+              throw new Error('获取站点信息的结果中缺少用户ID');
             }
 
             setAutoInfo(prev => ({
@@ -269,7 +297,12 @@ export function SiteEditor({
               setIsSiteTypeEditing(false);
             }
             setUrl(existingSite.url);
-            setExistingSiteAccountContext({ site: existingSite, username, profilePath });
+            setExistingSiteAccountContext({
+              site: existingSite,
+              username,
+              profilePath,
+              authSource,
+            });
 
             setTimeout(() => {
               setStep('confirm');
@@ -292,29 +325,32 @@ export function SiteEditor({
 
     setLoading(true);
     setError('');
-    setStatusMessage('正在启动浏览器...');
+    setStatusMessage(
+      autoInfo.systemToken.trim() ? '正在使用 Access Token 获取站点信息...' : '正在启动浏览器...'
+    );
     setStep('fetching');
 
     try {
-      const result = await window.electronAPI.launchChromeForLogin(finalUrl);
-      if (!result.success) {
-        setError(result.message);
-        setStatusMessage('');
-        setStep('input-url');
-        setLoading(false);
-        return;
+      const manualAccessToken = autoInfo.systemToken.trim();
+      setUsedManualAccessToken(Boolean(manualAccessToken));
+      if (!manualAccessToken) {
+        const result = await window.electronAPI.launchChromeForLogin(finalUrl);
+        if (!result.success) {
+          setError(result.message);
+          setStatusMessage('');
+          setStep('input-url');
+          setLoading(false);
+          return;
+        }
+
+        setStatusMessage('浏览器已启动，正在检测登录状态...');
       }
 
-      setStatusMessage('浏览器已启动，正在检测登录状态...');
-
-      // 浏览器启动成功后，直接获取站点信息（系统会自动检测登录状态）
-      // 后端会自动等待用户登录
-      const siteAccountResult = (await (window.electronAPI as any).token.initializeSite(
-        finalUrl
-      )) as any;
-
-      if (!siteAccountResult.success) {
-        throw new Error(siteAccountResult.error || '初始化站点失败');
+      const siteAccountResult = manualAccessToken
+        ? await window.electronAPI.token?.initializeSite(finalUrl, manualAccessToken)
+        : await window.electronAPI.token?.initializeSite(finalUrl);
+      if (!siteAccountResult?.success || !siteAccountResult.data) {
+        throw new Error(siteAccountResult?.error || '初始化站点失败');
       }
 
       setStatusMessage('✅ 信息获取成功！');
@@ -378,7 +414,12 @@ export function SiteEditor({
     if (existingSiteAccountContext) {
       // 添加账号模式：直接调用添加账号接口
       try {
-        const { site: existingSite, username, profilePath } = existingSiteAccountContext;
+        const {
+          site: existingSite,
+          username,
+          profilePath,
+          authSource,
+        } = existingSiteAccountContext;
         if (!existingSite.id) {
           throw new Error('站点 ID 缺失');
         }
@@ -389,8 +430,8 @@ export function SiteEditor({
           user_id: autoInfo.userId,
           username,
           access_token: autoInfo.systemToken,
-          auth_source: 'isolated_profile',
-          browser_profile_path: profilePath,
+          auth_source: authSource || 'isolated_profile',
+          ...(profilePath ? { browser_profile_path: profilePath } : {}),
           ...(isAnyRouter && userHash ? { anyRouterConfig: { userHash } } : {}),
         });
 
@@ -449,7 +490,7 @@ export function SiteEditor({
     await onSave(newSite, {
       systemToken: autoInfo.systemToken,
       userId: autoInfo.userId,
-      authSource: mode === 'auto' ? 'main_profile' : 'manual',
+      authSource: mode === 'auto' && !usedManualAccessToken ? 'main_profile' : 'manual',
       ...(editingAccount
         ? {
             accountName: autoInfo.accountName.trim() || editingAccount.account_name || '',
@@ -537,6 +578,20 @@ export function SiteEditor({
                   error={!!error}
                   errorMessage={error}
                 />
+              </div>
+              <div className="space-y-1">
+                <AppInput
+                  type="password"
+                  label="Access Token（可选）"
+                  value={autoInfo.systemToken}
+                  onChange={e => setAutoInfo({ ...autoInfo, systemToken: e.target.value })}
+                  placeholder="新版 New API 请先手动创建 Token 后填入"
+                  disabled={loading}
+                />
+                <p className="text-xs text-[var(--text-secondary)]">
+                  新版 New API 无法通过接口自动创建 Access
+                  Token。填写后将直接使用它获取信息；留空则继续浏览器登录流程。
+                </p>
               </div>
               <button
                 onClick={handleUrlSubmit}

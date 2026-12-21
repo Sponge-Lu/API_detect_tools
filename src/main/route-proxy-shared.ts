@@ -4,6 +4,7 @@
  */
 
 import type { CliTargetProtocol } from '../shared/types/cli-config';
+import { URL } from 'url';
 
 export type ConcreteCliTargetProtocol = Exclude<CliTargetProtocol, 'native'>;
 
@@ -16,7 +17,29 @@ export function normalizeHeaderValue(value: string | string[] | undefined): stri
 }
 
 export function getRequestPathname(requestUrl: string | undefined): string {
-  return (requestUrl || '/').split('?')[0] || '/';
+  const pathname = (requestUrl || '/').split('?')[0] || '/';
+  return pathname.replace(/\/+$/, '') || '/';
+}
+
+/**
+ * 合并改写路径与客户端查询参数；改写路径自身的参数优先，客户端参数保留重复值。
+ */
+export function mergeRequestUrlQuery(
+  rewrittenUrl: string,
+  originalUrl: string | undefined
+): string {
+  const rewritten = new URL(rewrittenUrl || '/', 'http://127.0.0.1');
+  if (originalUrl) {
+    const original = new URL(originalUrl, 'http://127.0.0.1');
+    const rewrittenQueryNames = new Set(rewritten.searchParams.keys());
+    for (const [name, value] of original.searchParams) {
+      if (!rewrittenQueryNames.has(name)) {
+        rewritten.searchParams.append(name, value);
+      }
+    }
+  }
+
+  return `${rewritten.pathname.replace(/\/+$/, '') || '/'}${rewritten.search}`;
 }
 
 export function inferSourceProtocol(

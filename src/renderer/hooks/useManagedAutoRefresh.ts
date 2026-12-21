@@ -71,9 +71,9 @@ export function useManagedAutoRefresh(detectSingle: UseAutoRefreshOptions['detec
       const newConfig = { ...currentConfig, sites: newSites };
       const epoch = currentDataEpoch();
       saveAppConfig(newConfig)
-        .then(() => {
+        .then(saved => {
           if (epoch === currentDataEpoch() && useConfigStore.getState().config === currentConfig)
-            setConfig(newConfig);
+            setConfig(saved);
         })
         .catch(err => {
           Logger.error('保存自动刷新配置失败:', err);

@@ -7,9 +7,10 @@ import {
   type RouteModelSourceRef,
   type RouteRequestLogItem,
 } from '../../shared/types/route-proxy';
+import { CLAUDE_DESKTOP_CONFIG_PROFILE_ID } from '../../shared/types/config-file-profile';
 import type { ModelPriceInfo, ModelPricingData, UserGroupInfo } from '../../shared/types/site';
 import { AppButton } from '../components/AppButton/AppButton';
-import { AgentLogo } from '../components/AgentLogo';
+import { AgentLogo, resolveAgentLogoId } from '../components/AgentLogo';
 import { DataTableEmpty } from '../components/DataTable/primitives';
 import { LoadingState } from '../components/LoadingState';
 import { ErrorState } from '../components/ErrorState';
@@ -65,10 +66,10 @@ const CACHE_CREATION_INPUT_PRICE_RATIO = 1.25;
 const CACHE_READ_INPUT_PRICE_RATIO = 0.1;
 const ROUTE_LOG_VIEW_LIMIT = 200;
 const ROUTE_LOG_SITE_NAME_MAX_CJK_LENGTH = 5;
-const ROUTE_LOG_TABLE_STYLE = { minWidth: 'calc(59rem + 2ch)' };
+const ROUTE_LOG_TABLE_STYLE = { minWidth: 'calc(67rem + 2ch)' };
 const ROUTE_LOG_GRID_STYLE = {
   gridTemplateColumns:
-    'minmax(6.5rem, 6.5fr) minmax(6.5rem, 6.5fr) minmax(4rem, 4fr) minmax(calc(12.5rem + 2ch), 14.5fr) minmax(10rem, 10fr) minmax(4rem, 4fr) minmax(5.25rem, 5.25fr) minmax(2.75rem, 2.75fr) minmax(5.25rem, 5.25fr)',
+    'minmax(6.5rem, 6.5fr) minmax(10rem, 10fr) minmax(6.5rem, 6.5fr) minmax(4rem, 4fr) minmax(calc(12.5rem + 2ch), 14.5fr) minmax(10rem, 10fr) minmax(4rem, 4fr) minmax(5.25rem, 5.25fr) minmax(2.75rem, 2.75fr) minmax(4rem, 4fr)',
 };
 const ROUTE_LOG_GRID_GAP = 'gap-x-1';
 const ROUTE_LOG_TOKEN_GRID_STYLE = {
@@ -76,6 +77,7 @@ const ROUTE_LOG_TOKEN_GRID_STYLE = {
 };
 const ROUTE_LOG_HEADER_LABELS = [
   'Agent',
+  '端点',
   '原始模型',
   '思考强度',
   '路由目标',
@@ -103,6 +105,7 @@ interface RouteLogCostInfo {
 
 interface RouteLogRowViewModel {
   item: RouteRequestLogItem;
+  agent: ReturnType<typeof getRouteLogAgent>;
   agentDisplayLabel: string;
   outcomeStyle: (typeof ROUTE_OUTCOME_STYLES)[RouteRequestLogItem['outcome']];
   failureInfo: string | null;
@@ -121,8 +124,6 @@ const timestampFormatter = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit',
   minute: '2-digit',
   second: '2-digit',
-  month: '2-digit',
-  day: '2-digit',
 });
 const tokenFormatter = new Intl.NumberFormat('zh-CN');
 const costFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 });
@@ -526,15 +527,28 @@ function isDuplicateRouteFailureCode(error: string, statusCode: number): boolean
   );
 }
 
+function getRouteLogAgent(item: RouteRequestLogItem) {
+  if (item.profileId === CLAUDE_DESKTOP_CONFIG_PROFILE_ID) {
+    return { id: 'claudeDesktop', name: 'Claude Desktop' };
+  }
+  const id = item.agentId?.trim();
+  const name = item.agentName?.trim();
+  if (resolveAgentLogoId(id, name) === 'deepseekHarness') {
+    return { id: 'deepseekHarness', name: 'DSH' };
+  }
+  return { id, name };
+}
+
 function buildRouteLogRowViewModel(params: {
   item: RouteRequestLogItem;
+  agent: ReturnType<typeof getRouteLogAgent>;
   context: RouteLogRegistryContext;
   config: ReturnType<typeof useConfigStore.getState>['config'];
 }): RouteLogRowViewModel {
-  const { item, context, config } = params;
+  const { item, agent, context, config } = params;
   const routeSource = findRouteLogSource(item, context);
   const agentDisplayLabel = formatRouteSessionLabel(
-    item.agentName?.trim() || '未知 Agent',
+    agent.name || '未知 Agent',
     context.ordinalsByInstanceId[item.routeInstanceId ?? '']
   );
   const customCli = isCustomCliLog(item, routeSource);
@@ -563,6 +577,7 @@ function buildRouteLogRowViewModel(params: {
 
   return {
     item,
+    agent,
     agentDisplayLabel,
     outcomeStyle: ROUTE_OUTCOME_STYLES[item.outcome],
     failureInfo: resolveRouteFailureInfo(item),
@@ -797,8 +812,9 @@ export function LogsPage({
   const routeAgentFilterOptions = useMemo(() => {
     const agents = new Map<string, string>();
     for (const item of routeLogs) {
-      const id = item.agentId?.trim() || UNKNOWN_AGENT_ID;
-      const name = item.agentName?.trim() || (id === UNKNOWN_AGENT_ID ? '未知 Agent' : id);
+      const agent = getRouteLogAgent(item);
+      const id = agent.id || UNKNOWN_AGENT_ID;
+      const name = agent.name || (id === UNKNOWN_AGENT_ID ? '未知 Agent' : id);
       if (!agents.has(id)) agents.set(id, name);
     }
     return [{ id: 'all', label: '全部' }, ...Array.from(agents, ([id, label]) => ({ id, label }))];
@@ -809,7 +825,8 @@ export function LogsPage({
     let failureCount = 0;
 
     for (const item of routeLogs) {
-      const agentId = item.agentId?.trim() || UNKNOWN_AGENT_ID;
+      const agent = getRouteLogAgent(item);
+      const agentId = agent.id || UNKNOWN_AGENT_ID;
       if (routeAgentFilter !== 'all' && agentId !== routeAgentFilter) {
         continue;
       }
@@ -823,6 +840,7 @@ export function LogsPage({
       rows.push(
         buildRouteLogRowViewModel({
           item,
+          agent,
           context: routeLogContext,
           config: appConfig,
         })
@@ -924,7 +942,7 @@ export function LogsPage({
                   key={item.id}
                   data-testid="route-request-log-row"
                   data-route-request-id={item.requestId}
-                  className={`px-4 py-2 [contain-intrinsic-size:64px] [content-visibility:auto] ${
+                  className={`px-4 py-2 [contain-intrinsic-size:80px] [content-visibility:auto] ${
                     index === 0 ? '' : 'border-t border-[var(--line-muted)]'
                   }`}
                 >
@@ -950,8 +968,20 @@ export function LogsPage({
                         .filter(Boolean)
                         .join(' · ')}
                     >
-                      <AgentLogo agentId={item.agentId} agentName={item.agentName} />
+                      <AgentLogo
+                        agentId={row.agent.id}
+                        agentName={row.agent.name}
+                        title={row.agent.id === 'deepseekHarness' ? 'DSH' : undefined}
+                      />
                       <span className="min-w-0 truncate">{row.agentDisplayLabel}</span>
+                    </span>
+                    <span
+                      data-testid="route-request-endpoints"
+                      className="min-w-0 truncate leading-4 text-[var(--text-tertiary)]"
+                      title={`入站：${item.sourceEndpoint || '—'}\n出站：${item.targetEndpoint || '—'}`}
+                    >
+                      <span className="block truncate">入站：{item.sourceEndpoint || '—'}</span>
+                      <span className="block truncate">出站：{item.targetEndpoint || '—'}</span>
                     </span>
                     <span
                       data-testid="route-request-model-path"
@@ -1022,7 +1052,7 @@ export function LogsPage({
                       style={ROUTE_LOG_GRID_STYLE}
                     >
                       <span
-                        className={`col-start-2 col-span-8 min-w-0 truncate rounded border px-2 py-1 ${row.outcomeStyle.badge}`}
+                        className={`col-start-2 col-span-9 min-w-0 truncate rounded border px-2 py-1 ${row.outcomeStyle.badge}`}
                       >
                         {row.failureInfo}
                       </span>

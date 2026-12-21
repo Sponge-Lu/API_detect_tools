@@ -19,6 +19,7 @@ import { type AnyRouterResponseAdapter } from './anyrouter-request-rewriter';
 import { type CliProtocolResponseAdapter } from './cli-protocol-adapter';
 import {
   IncrementalProtocolSseTransformer,
+  type ProtocolSseUsage,
   type StreamingProtocol,
 } from './protocol-sse-transformer';
 import {
@@ -1008,7 +1009,8 @@ export function buildUpstreamRequestUrl(
   void apiKey;
   const requestTarget = new URL(requestUrl || '/', 'http://127.0.0.1');
   const baseSegments = target.pathname.split('/').filter(Boolean);
-  const requestSegments = requestTarget.pathname.split('/').filter(Boolean);
+  const requestPathname = requestTarget.pathname.replace(/\/+$/, '') || '/';
+  const requestSegments = requestPathname.split('/').filter(Boolean);
   let overlap = Math.min(baseSegments.length, requestSegments.length);
   while (
     overlap > 0 &&
@@ -1019,7 +1021,11 @@ export function buildUpstreamRequestUrl(
     overlap -= 1;
   }
   target.pathname = `/${[...baseSegments, ...requestSegments.slice(overlap)].join('/')}`;
-  for (const [name, value] of requestTarget.searchParams) target.searchParams.set(name, value);
+  const requestQueryNames = new Set(requestTarget.searchParams.keys());
+  for (const name of requestQueryNames) target.searchParams.delete(name);
+  for (const [name, value] of requestTarget.searchParams) {
+    target.searchParams.append(name, value);
+  }
   target.hash = '';
 
   return {
@@ -1128,6 +1134,7 @@ export async function forwardToUpstream(
         sourceProtocol: options.streamResponseAdapter.sourceProtocol,
         targetProtocol: options.streamResponseAdapter.targetProtocol,
         model: options.streamResponseAdapter.model,
+        includeStreamUsage: options.streamResponseAdapter.includeStreamUsage,
       })
     : null;
   const streamingTerminalProtocol = incrementalProtocolTransformer
@@ -1676,6 +1683,9 @@ export async function forwardToUpstream(
     streamed && incrementalStreamingValidator && !options.nativeResponsePassthrough
       ? finalizeRouteUsage(incrementalStreamingValidator.getUsage())
       : undefined;
+  const transformedStreamUsage = incrementalProtocolTransformer
+    ? toRouteUsage(incrementalProtocolTransformer.getUsage())
+    : undefined;
   const responseBody =
     streamed && incrementalStreamingValidator && !options.nativeResponsePassthrough
       ? streamingResponsePreview.subarray(0, streamingResponsePreviewBytes)
@@ -1689,9 +1699,18 @@ export async function forwardToUpstream(
     body: responseBody,
     latencyMs: Date.now() - startTime,
     firstByteLatencyMs: response.firstByteLatencyMs,
-    usage: streamedUsage ?? extractUsageFromBody(response.body),
+    usage: streamedUsage ?? transformedStreamUsage ?? extractUsageFromBody(response.body),
     streamed,
     semanticError: streamingSemanticError,
     missingTerminalEvent: nativeAnthropicMissingTerminal,
   };
+}
+
+function toRouteUsage(usage: ProtocolSseUsage | undefined): RouteUsageStats | undefined {
+  if (!usage) return undefined;
+  return finalizeRouteUsage({
+    promptTokens: usage.inputTokens,
+    completionTokens: usage.outputTokens,
+    totalTokens: usage.totalTokens,
+  });
 }

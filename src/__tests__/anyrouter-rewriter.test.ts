@@ -175,6 +175,25 @@ describe('AnyRouter Request Rewriter', () => {
       expect(result.urlSuffix).toBe('?beta=true');
     });
 
+    it('应该保留客户端查询参数并让 AnyRouter beta 参数优先', () => {
+      const originalBody = Buffer.from(
+        JSON.stringify({
+          model: 'claude-opus-4-6',
+          messages: [{ role: 'user', content: 'hello' }],
+        })
+      );
+
+      const result = rewriteForAnyRouter(
+        originalBody,
+        validHash,
+        {},
+        'claudeCode',
+        '/v1/messages/?trace=abc&beta=false&tag=one&tag=two'
+      );
+
+      expect(result.upstreamPath).toBe('/v1/messages?beta=true&trace=abc&tag=one&tag=two');
+    });
+
     it('应该处理无效的 JSON', () => {
       const invalidBody = Buffer.from('not json');
 

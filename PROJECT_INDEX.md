@@ -6,7 +6,7 @@
 
 存储治理新增：`src/main/storage/database/` 提供 SQLite schema、受控连接、事务和校验快照；`storage/repositories/` 提供站点/账户映射；`app-storage-contract.ts` 定义共享版本契约。`scripts/run-storage-tests.ts` 在 Electron ABI 下执行真实数据库测试，`scripts/package-storage-smoke.ts` 验证隔离 Windows 打包产物，`scripts/prepare-sqlite.ps1` 检查/准备匹配驱动。生产切换状态见 `docs/ARCHITECTURE_REFACTOR_PROGRESS.md`。
 
-**API Hub Management Tools** 是一个用于 API 中转站运维的 Electron 桌面应用，当前版本为 **v3.1.11**。
+**API Hub Management Tools** 是一个用于 API 中转站运维的 Electron 桌面应用，当前版本为 **v3.1.12**。
 
 **技术栈**
 
@@ -59,16 +59,18 @@
 | `src/main/site-type-registry.ts` | 站点类型注册表，统一维护各类型的初始化/模型/余额/API Key/分组/定价端点策略 |
 | `src/main/site-type-detector.ts` | 智能添加与多账户初始化前的站点类型自动识别 |
 | `src/main/token-service.ts` | 登录初始化、按 site_type 选择端点与访问令牌策略，新版 New API 短期 session Bearer 仅用于创建长期 PAT；Sub2API 可从浏览器登录态重读并校验 JWT，显式 `site_type` 可覆盖 URL 反查；支持按账户浏览器槽位重新读取基础账号信息并在 access token 无效时重建；统一识别认证失败 envelope；NewAPI 脱敏 API Key 优先通过 `/api/token/batch/keys` 批量补全明文 key |
-| `src/main/api-service.ts` | 站点检测、HTTP 请求、Bot/Cloudflare 挑战后的主进程浏览器会话回退、模型接口响应格式容错、NewAPI/Sub2API 认证失败 envelope 识别、API Key 分组异常归集、同日手动签到完成状态保留、旧站点首次检测时自动识别并写回 `site_type`，并在检测缓存落盘后触发站点每日快照采集 |
+| `src/main/api-service.ts` | 站点检测、HTTP 请求、Bot/Cloudflare 挑战后的主进程浏览器会话回退、AnyRouter 的 API Key 模型刷新回退、模型接口响应格式容错、NewAPI/Sub2API 认证失败 envelope 识别、API Key 分组异常归集、同日手动签到完成状态保留、旧站点首次检测时自动识别并写回 `site_type`，并在检测缓存落盘后触发站点每日快照采集 |
 | `src/main/overview-service.ts` | 数据总览聚合服务，负责站点每日快照采集、查询与按日期汇总 |
 | `src/main/upstream-credential-resolver.ts` | 中性解析托管/直连真实上游 Base URL、API Key 与鉴权方案，不启动路由、选择通道或写入路由运行态 |
 | `src/main/api-key-identity.ts` | 生成稳定 API Key 标识，供路由、端点测试与配置服务共享 |
 | `src/main/endpoint-test-state-service.ts` | 独立维护端点测试 sidecar 选择与最新结果，不参与 Route runtime / stats / analytics |
 | `src/main/custom-cli-config-service.ts` | 直连接入点持久化与旧四 CLI 上游协议迁移，并为模型注册表生成虚拟通道标识 |
-| `src/main/config-file-profile-service.ts` | v3 配置方案、可用目标与模型域、单卡片 revision、结构化合并/覆盖、真实文件事务及增量对话记录扫描 |
+| `src/main/config-file-profile-service.ts` | 配置方案、可用目标与模型域、单卡片 revision、结构化合并/覆盖、真实文件事务及增量对话记录扫描 |
+| `src/main/clients/claude-desktop-profile.ts` | Claude Desktop 3P 配置生成、网关 profile 注册和本地文件合并 |
 | `src/main/dsh-integration-service.ts` | DSH 会话级路由接入：状态检测、从路由运行时派生 baseURL/密钥/模型目录、注释保留式 cordis.patch.yml 合并、备份回滚、存量会话 provider 迁移 |
 | `src/main/dsh-config-file-profile.ts` | DSH 内置卡片定义、旧凭证方案迁移、专用文件校验与模型来源解析 |
-| `src/main/route-session-service.ts` | 管理 RouteInstance 身份、DSH 原生及兼容会话标识、父子谱系、ARMED 绑定与生命周期；钉住卡片禁止归档，身份合并保留保护状态 |
+| `src/main/dsh-session-projection.ts` | 读取 DSH 会话投影判断回合是否仍在进行（`turnOpen` / `openStep` / 待处理 inbox），按 mtime+size 缓存，供会话卡片回收使用 |
+| `src/main/route-session-service.ts` | 管理 RouteInstance 身份、DSH 原生及兼容会话标识、父子谱系、ARMED 绑定与生命周期；对话结束即回收对应卡片，收不到结束信号时按 `autoArchiveIdleHours`（默认 24h）兜底归档，钉住与仍在使用的卡片受保护 |
 | `src/main/route-session-activity-service.ts` | 将 RouteInstance 高频 `lastRequestAt` 从稳定配置拆到有界、合并、原子写 sidecar，支持启动 hydrate 与退出 flush |
 | `src/main/custom-cli-model-service.ts` | 直连配置模型获取服务，通过配置 `modelUrl`（为空时回退 `baseUrl`）拼接 `/v1/models` 拉取模型列表并写回 `CustomCliConfig.models` |
 | `src/main/handlers/*.ts` | 按域注册 IPC：`sites:*` / `accounts:*` / `storage:*` / `token:*` / `route:*` / `config-file-profile:*` / `endpoint-test:*` / `dsh-integration:*` / `overview:*` / `detection:*` / `cli-compat:*` / `custom-cli-config:*` / `anyrouter:*` / `close-behavior:*` / `backup:*` / `webdav:*` / `update:*` / `theme:*` / `browser-profile:*`，另有 `load-config` / `save-config` / `open-url` / `fetch-with-cookies` 等扁平通道；配置文件 I/O 和会话规则管理仅由主进程执行 |
@@ -76,7 +78,7 @@
 | `src/main/protocol-sse-transformer.ts` | 独立的跨协议增量 SSE 状态机，负责六个有向协议转换的分片解析、事件生命周期、工具/usage/error/terminal 透传 |
 | `src/main/streaming-protocol-validator.ts` | 三标准协议的有界增量 SSE 校验器，按实际下游字节验证帧、生命周期、输出、usage 与工具参数，不重建完整响应体 |
 | `src/main/endpoint-test-service.ts` | 通过中性凭证层直连上游执行 Messages、Responses 与 Chat Completions 非流式生成测试，不依赖任何路由模块，并保存每个接入目标/端点的最新选择、结果与测试时间 |
-| `src/main/route-history-service.ts` | 站点管理 History 列时间桶聚合服务，按实际请求端点分别聚合 48h / 2h 成功率轨道，并规范化 Messages、Responses 与 Chat Completions 路径 |
+| `src/main/route-history-service.ts` | 一次读取 48h 时间窗口，按站点、账户和实际请求端点生成 2h 成功率轨道，并保留单项查询 |
 | `src/main/route-upstream-forwarder.ts` | 单次上游尝试的传输层：上游 URL / 请求头构造、增量流校验与协议转换、原生 Anthropic 流延迟提交窗口与截断降级、SSE 错误补发 |
 | `src/main/route-request-context.ts` | 单个下游请求的生命周期状态：客户端取消传播、尝试计数、请求日志上下文与终结错误码诊断 |
 | `src/main/route-usage.ts` | 上游响应体 / SSE 用量与思考强度解析（纯函数），供代理与日志共用 |
@@ -107,8 +109,9 @@
 | `src/renderer/pages/RouteSettingsPage.tsx` | 路由模型页（`config-files`）：左列按独立客户端分组的双模式路由卡片（240-280px），分组头切换客户端级/会话级、独立折叠并记住状态，两类卡片均支持模型、思考强度和钉住保护；右侧为模型映射工作区 |
 | `src/renderer/pages/LogsPage.tsx` | 路由日志主页面，通过逐条 push 追加；按日志中的 Agent 动态筛选并以 Logo + 名称展示首列，Token 固定两行展示输入/输出与缓存写/读 |
 | `src/renderer/components/AgentLogo.tsx` | 统一识别并展示主流 Agent/harness 产品 Logo，未知产品使用灰色占位图标 |
-| `src/renderer/components/HistoryCell.tsx` / `src/renderer/components/Route/Usability/HistoryBucketBars.tsx` / `src/renderer/components/SiteListHeader/SiteListHeader.tsx` | 站点管理 History 列 UI：表头按实际请求端点切换单条 24 个 2h 时间桶轨道，数据来自 `route:getHistoryBuckets` IPC 并按成功率渐变着色，条形图右侧内联汇总 48h 请求数与加权成功率 |
-| `src/renderer/components/dialogs/AddAccessPointDialog.tsx` / `AccessPointDetailPanel.tsx` / `AccessPointResourcePrimitives.tsx` / `EndpointTestPanel.tsx` / `SiteSettingsDialog.tsx` | 统一添加接入点、接入点详情、托管/直连 Tab1 信息表单、Tab2 资源布局与 Tab3 端点测试共享紧凑视觉规格、三协议端点测试与站点刷新设置；端点测试独立选择 API Key/模型并显示最近测试时间 |
+| `src/renderer/components/Route/Usability/SiteHistory.tsx` | 站点列表每分钟通过 `route:getHistorySnapshot` 获取一次 History 快照，表头与各行共享；独立组件使用 `route:getHistoryBuckets` |
+| `src/renderer/components/HistoryCell.tsx` / `src/renderer/components/Route/Usability/HistoryBucketBars.tsx` / `src/renderer/components/SiteListHeader/SiteListHeader.tsx` | 表头切换实际请求端点，24 个 2h 时间桶按成功率着色，右侧汇总 48h 请求数与加权成功率 |
+| `src/renderer/components/dialogs/AddAccessPointDialog.tsx` / `AccessPointDetailPanel.tsx` / `AccessPointResourcePrimitives.tsx` / `EndpointTestPanel.tsx` / `SiteSettingsDialog.tsx` | 统一添加接入点、接入点详情、托管/直连 Tab1 信息表单、Tab2 资源布局与 Tab3 端点测试共享紧凑视觉规格、三协议端点测试与站点刷新设置；端点测试独立选择 API Key/模型并显示最近测试时间；仅模型刷新时详情展示本次模型列表 |
 | `src/renderer/components/Route/*` | 路由页内部区块（`ConfigProfilesSection` 配置卡片与 `DshConfigControls` DSH 专用设置、`RouteSessionSection` 双模式会话卡片及全局固定模型路由、`ProxyStats/` 服务器与凭证管理、`Redirection/` 模型映射、`Usability/` History 条形图） |
 | `src/renderer/components/Route/Redirection/ModelDiscoveryDialog.tsx` / `src/shared/utils/routeModelGrouping.ts` | 自动发现重定向候选并由用户选择启用；共享收录/排除规则，保持页面、注册表和实际路由一致；由 `route-model-grouping.test.ts` 及路由、配置回归测试覆盖 |
 | `src/renderer/services/sessionEventLog.ts` | 将关键操作写入当前会话事件历史，供站点页操作记录弹窗展示 |
@@ -325,8 +328,8 @@
 
 ---
 
-**版本**：3.1.11
-**更新日期**：2026-11-02
+**版本**：3.1.12
+**更新日期**：2026-12-21
 **维护者**：API Hub Team
 
 ## 架构与数据管理重构（2026-10-24）

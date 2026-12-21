@@ -34,7 +34,7 @@
 | **schemas.test.ts** | Schema 验证测试 | Zod Schema |
 | **token-service.test.ts** | TokenService / ApiService 的 site_type 驱动回归测试 | API Key 原始值保留、超时/TLS 浏览器回退、NewAPI 批量明文 key 兼容、API Key 分组异常、显式 `site_type` 覆盖 URL 反查、Unauthorized envelope 登录过期识别、账户基础信息刷新在浏览器 token 无效时重建 access_token、签到端点按 `site_type` 选择、模型响应非对象/直接数组容错、NewAPI 空模型端点恢复、同日手动签到完成状态刷新保留、sub2api 端点适配、旧站点 `site_type` 首检写回 |
 | **browser-login-flow.test.ts** | 浏览器登录流与会话传输回归测试 | 登录浏览器模式、账户级 token 重试、Profile 列表/绑定 IPC、Sub2API 浏览器 JWT 续期、Cookie/UA 投影、Electron Session POST 与同源串行锁 |
-| **api-service-browser-session.test.ts** | ApiService 浏览器会话回退测试 | Bot HTML 转主进程会话请求、页面内 fetch 禁用、挑战有界重试、POST body 与 JSON 401/403 分流 |
+| **api-service-browser-session.test.ts** | ApiService 浏览器会话回退测试 | Bot HTML 转主进程会话请求、页面内 fetch 禁用、挑战有界重试、POST body 与 JSON 401/403 分流、AnyRouter 仅模型刷新 |
 | **useCheckIn.test.ts** | useCheckIn Hook 回归测试 | 空检测缓存时按保存的站点/账户配置签到、AnyRouter 缓存缺失时记录签到完成、一键签到跳过 `unavailable` 分组、账户级签到透传 `accountId`、手动签到完成状态仅更新运行时缓存 |
 | **site-type-detector.test.ts** | 站点类型自动识别测试 | title 命中与 `/api/status` 识别 |
 | **site-editor.test.tsx** | SiteEditor 回归测试 | 手动保存站点类型、智能添加回填识别类型、智能/手动认证来源和已有站点隔离账户保存 |
@@ -85,7 +85,8 @@
 | **custom-cli-model-service.test.ts** | 直连配置模型 URL 选择测试 | 模型 URL 为空时回退 Base URL，非空时使用独立模型端点 |
 | **config-file-profile-service.test.ts** | 配置方案、目标目录协议、独立凭证、文件事务与对话路径测试 | 内置模板、DSH 旧凭证迁移/YAML 事务/备份兼容、模型域、Key 轮换、profile affinity 清理、revision/路径冲突、回滚和增量扫描 |
 | **config-profiles-section.test.tsx** | 配置文件卡片区 UI 刷新回归测试 | DSH 专用设置/恢复预览/旧会话迁移、整卡点击编辑、卡片按钮隔离、徽章、删除确认、模型范围、本地保存、行级 diff 与内置模板恢复 |
-| **route-session-service.test.ts** | RouteInstance 身份与生命周期测试 | 三元键、DSH 原生/兼容标识及异常拒绝、原生元数据、歧义拒绝、ARMED 认领、父子关联、生命周期及钉住归档保护 |
+| **route-session-service.test.ts** | RouteInstance 身份与生命周期测试 | 三元键、DSH 原生/兼容标识及异常拒绝、原生元数据、歧义拒绝、ARMED 认领、父子关联、生命周期、对话结束即回收、闲置兜底与钉住归档保护 |
+| **dsh-session-projection.test.ts** | DSH 回合结束信号测试 | 回合进行中/已结束/排队输入、缺失与损坏投影、路径逃逸拒绝、mtime 变化后重读 |
 | **dsh-integration-service.test.ts** | DSH 接入服务测试 | 注释/!!js 保留式 YAML 合并、按 id 幂等、模型目录同步与回退、凭据 refs 合并、两处会话引用迁移、回滚与外部改动保护 |
 | **route-session-activity-service.test.ts** | 会话活动 sidecar 测试 | 合并写入、重启 hydrate、TTL 与容量限制 |
 | **route-session-section.test.tsx** | 会话路由卡片界面回归测试 | 固定三列横向滚动、仅模型/思考强度预创建、会话级运行范围、只读 Session ID、展示别名和显式关闭 |

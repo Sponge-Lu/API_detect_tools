@@ -6,6 +6,7 @@ import { SiteEditor } from '../components/SiteEditor';
 import { AddAccountDialog } from '../components/AddAccountDialog';
 import { SiteCard } from '../components/SiteCard';
 import { SiteListHeader } from '../components/SiteListHeader';
+import { SiteHistoryProvider } from '../components/Route/Usability/SiteHistory';
 import {
   SiteGroupDialog,
   BackupSelectDialog,
@@ -98,7 +99,6 @@ export function SitesPage({ setPageHeaderActions }: SitesPageProps) {
     editingSite,
     storeUpdateSite,
     setConfig,
-    loadAllAccounts,
     createSiteWithDefaultAccount,
     setShowSiteEditor,
     setEditingAccount,
@@ -338,7 +338,7 @@ export function SitesPage({ setPageHeaderActions }: SitesPageProps) {
                 }
               />
             ) : (
-              <>
+              <SiteHistoryProvider key={config.storageVersion?.generation}>
                 <SiteListHeader
                   columnWidths={visibleColumnWidths}
                   onColumnWidthChange={setColumnWidth}
@@ -438,7 +438,7 @@ export function SitesPage({ setPageHeaderActions }: SitesPageProps) {
                     );
                   })}
                 </DataTableBody>
-              </>
+              </SiteHistoryProvider>
             )}
           </div>
         </div>
@@ -495,7 +495,6 @@ export function SitesPage({ setPageHeaderActions }: SitesPageProps) {
 
                 const refreshedConfig = await window.electronAPI.loadConfig();
                 setConfig(refreshedConfig);
-                await loadAllAccounts(refreshedConfig?.sites);
               } else {
                 await createSiteWithDefaultAccount(site, auth);
               }
@@ -556,7 +555,6 @@ export function SitesPage({ setPageHeaderActions }: SitesPageProps) {
             // 重新加载配置，以便其他账户也能看到更新的 hash
             const refreshedConfig = await window.electronAPI.loadConfig();
             setConfig(refreshedConfig);
-            await loadAllAccounts(refreshedConfig?.sites);
           }}
         />
       )}
@@ -667,7 +665,6 @@ export function SitesPage({ setPageHeaderActions }: SitesPageProps) {
           onSuccess={async (addedAccount?: AddedAccountInfo) => {
             const cfg = await window.electronAPI.loadConfig();
             setConfig(cfg);
-            await loadAllAccounts(cfg?.sites);
             if (cfg) {
               const refreshedSite = cfg.sites.find(s => s.url === addAccountSite.url);
               if (refreshedSite?.id) {
@@ -678,8 +675,9 @@ export function SitesPage({ setPageHeaderActions }: SitesPageProps) {
                 }
 
                 // 回退：旧数据路径仍按最新账户触发一次刷新
-                const listRes = await window.electronAPI.accounts?.list(refreshedSite.id);
-                const accounts = listRes?.success ? listRes.data : undefined;
+                const accounts = cfg.accounts?.filter(
+                  account => account.site_id === refreshedSite.id
+                );
                 if (accounts && accounts.length > 0) {
                   const newAccount = accounts[accounts.length - 1];
                   detectSingle(refreshedSite, false, undefined, newAccount.id);
@@ -811,7 +809,6 @@ export function SitesPage({ setPageHeaderActions }: SitesPageProps) {
             if (selectedItem.type === 'managed') {
               const refreshedConfig = await window.electronAPI.loadConfig();
               setConfig(refreshedConfig);
-              await loadAllAccounts(refreshedConfig?.sites);
             } else {
               await handleDirectConfigSaved(selectedItem.config.id);
             }

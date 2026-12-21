@@ -162,9 +162,14 @@ export function useSiteDetection(options: UseSiteDetectionOptions = {}) {
           );
         } else {
           const hasChanges = hasSignificantChanges(cachedResult, result);
+          const refreshSummary = result.modelsOnly
+            ? '仅模型已更新'
+            : hasChanges
+              ? '数据已更新'
+              : '数据无变化';
           setRefreshMessage({
             site: key,
-            message: hasChanges ? '✅ 数据已更新' : 'ℹ️ 数据无变化',
+            message: hasChanges ? `✅ ${refreshSummary}` : `ℹ️ ${refreshSummary}`,
             type: hasChanges ? 'success' : 'info',
           });
           setTimeout(() => {
@@ -174,16 +179,16 @@ export function useSiteDetection(options: UseSiteDetectionOptions = {}) {
           }, 3000);
           sessionEventLog.success(
             'detection',
-            `${site.name}${accountId ? ` (${accountId})` : ''} 刷新完成：${hasChanges ? '数据已更新' : '数据无变化'}`
+            `${site.name}${accountId ? ` (${accountId})` : ''} 刷新完成：${refreshSummary}`
           );
-          removeAuthErrorSite(site.name, accountId);
+          if (!result.modelsOnly) removeAuthErrorSite(site.name, accountId);
         }
 
         upsertResult(result);
 
         if (rawResult.status === '成功') {
           const acc = siteAccounts[site.name];
-          if (acc) {
+          if (acc && !rawResult.modelsOnly) {
             setSiteAccounts({
               ...siteAccounts,
               [site.name]: { ...acc, last_sync_time: Date.now() },
@@ -347,7 +352,7 @@ export function useSiteDetection(options: UseSiteDetectionOptions = {}) {
           upsertResult(result);
 
           if (result.status === '成功') {
-            removeAuthErrorSite(site.name, accountId);
+            if (!result.modelsOnly) removeAuthErrorSite(site.name, accountId);
             if (result.apiKeys) setApiKeys(key, result.apiKeys);
             if (result.userGroups) setUserGroups(key, result.userGroups);
             if (result.modelPricing) setModelPricing(key, result.modelPricing);

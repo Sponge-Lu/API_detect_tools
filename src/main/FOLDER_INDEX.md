@@ -36,7 +36,7 @@
 | **request-rectifier.ts** | 按明确上游错误修复 thinking 签名、思考配置与 opaque 状态，供路由执行单次重试 | `rectifyRejectedRequest()` |
 | **config-file-backups.ts** | CLI 配置集中备份：首次原件与最近十份保留（`CONFIG_BACKUP_RETENTION`）、历史迁移、备份列表与恢复读取 | `backupConfigFile()`, `listConfigFileBackups()`, `readConfigFileBackup()`, `migrateLegacyConfigBackups()` |
 | **model-metadata-service.ts** | models.dev 元数据解析与缓存、启动后台刷新及手动刷新入口 | `getModelMetadata()`, `refreshModelMetadata()` |
-| **api-service.ts** | API 请求服务、Bot/Cloudflare 挑战后的主进程浏览器会话回退、模型接口响应格式容错、NewAPI/Sub2API 认证失败 envelope 识别、检测状态持久化、API Key 分组异常归集、同日手动签到完成状态保留、旧站点首次检测时自动写回 `site_type`，并在缓存更新后触发站点每日快照采集；检测/刷新 HTTP 请求透传站点级 `proxy_url` 代理 | `ApiService` 类 |
+| **api-service.ts** | API 请求服务、Bot/Cloudflare 挑战后的主进程浏览器会话回退、AnyRouter API Key 模型刷新回退、模型接口响应格式容错、NewAPI/Sub2API 认证失败 envelope 识别、检测状态持久化、API Key 分组异常归集、同日手动签到完成状态保留、旧站点首次检测时自动写回 `site_type`，并在缓存更新后触发站点每日快照采集；检测/刷新 HTTP 请求透传站点级 `proxy_url` 代理 | `ApiService` 类 |
 | **overview-service.ts** | 数据总览聚合服务，维护站点每日快照的采集、查询和按日期汇总 | `captureSiteDailySnapshot()`, `getSiteDailySnapshots()`, `getSiteSnapshotTotals()` |
 | **chrome-manager.ts** | Chrome 浏览器管理、多槽位架构、独立登录浏览器（loginBrowserState）、按目标域动态选择登录页面；兼容 legacy localStorage/Cookie 与 New API refresh AuthBundle，并仅用短期 Bearer 初始化长期 PAT；提供 Cookie/UA 投影后的 Electron Session 通用 GET/POST 请求、页面级登录态重读和账户 Profile 签到页复用 | `ChromeManager` 类 |
 | **site-type-registry.ts** | 站点类型到初始化/端点/行为的注册表 | `getSiteTypeProfile()`, `resolveSiteType()` |
@@ -50,6 +50,7 @@
 | **config-file-profile-service.ts** | v3 配置方案、独立本地路由凭证、可用目标/模型域、结构化合并/覆盖、revision 文件事务、删除 affinity 清理和增量对话记录扫描 | `upsertConfigFileProfile()`, `previewConfigFileProfileRouteKeyRotation()`, `deleteConfigFileProfile()`, `scanSavedSessionRecordsWithDiagnostics()` |
 | **dsh-integration-service.ts** | DSH 接入：检测 profile/patch/凭据状态、从路由运行时派生 baseURL/密钥/模型目录、注释保留式改写 cordis.patch.yml、备份与回滚、存量会话 provider 迁移 | `detectDshRouting()`, `enableDshSessionRouting()`, `rollbackDshSessionRouting()`, `migrateDshSessionProviders()` |
 | **dsh-config-file-profile.ts** | DSH 内置配置卡片：旧凭证方案迁移、专用文件校验、模型来源和独立路由凭据解析 | `createDshConfigFileProfile()`, `migrateDshConfigFileProfiles()`, `resolveDshProfileConfig()` |
+| **dsh-session-projection.ts** | 读取 DSH 会话投影（`session_projcache`）判断回合是否仍在进行：`turnOpen` / `openStep` / 待处理 inbox，按 mtime+size 缓存 | `readDshSessionTurnState()` |
 | **route-state-affinity-service.ts** | Stateful Responses 本地亲和映射、非敏感 profile 分类摘要与按 profile/site/account/API Key 实体清理；兼容清理旧 Conversation sidecar 记录 | `summarizeProfile()`, `removeByProfile()`, `removeBySites()`, `removeByAccount()`, `removeByApiKey()` |
 | **route-session-activity-service.ts** | RouteInstance 高频 `lastRequestAt` sidecar，按 instance/profile 合并写入、TTL/容量压缩、启动 hydrate 与退出 flush | `hydrate()`, `touch()`, `flush()`, `removeByProfile()` |
 | **custom-cli-model-service.ts** | 直连配置模型获取服务，通过 `modelUrl`（为空时回退 `baseUrl`）获取模型列表并写回配置 | `fetchModels()`, `fetchAllModels()` |
@@ -68,7 +69,7 @@
 | **route-usage.ts** | 上游响应体/SSE 用量与思考强度解析（纯函数） | `extractUsageFromBody()`, `extractRouteReasoningEffort()` |
 | **route-proxy-access.ts** | 本机与直连私有 IPv4 子网来源校验，局域网访问失败关闭 | `isAllowedRouteProxyClient()` |
 | **route-proxy-shared.ts** | 路由代理模块间共享的路径/协议推断小工具 | `inferSourceProtocol()`, `getRequestPathname()` |
-| **route-session-service.ts** | RouteInstance 三元键、DSH 原生及兼容会话标识、父子谱系、ARMED 和生命周期管理；钉住保护阻止归档，归一化合并保留保护状态 | `extractObservedRouteInstanceKey()`, `resolveRouteInstanceForRequest()`, `listRouteInstances()` |
+| **route-session-service.ts** | RouteInstance 三元键、DSH 原生及兼容会话标识、父子谱系、ARMED 和生命周期管理；对话结束即回收对应卡片，收不到结束信号时按 `autoArchiveIdleHours`（默认 24h）兜底归档；钉住卡片与仍在使用的卡片受保护 | `extractObservedRouteInstanceKey()`, `resolveRouteInstanceForRequest()`, `autoArchiveRouteInstances()`, `listRouteInstances()` |
 | **route-target-lock.ts** | 路由层内部 target-lock 请求的编解码、终止错误状态与单测试上游尝试预算；端点测试不依赖 | `buildTargetLockRouteApiKey()`, `parseTargetLockRouteApiKey()` |
 | **anyrouter-request-rewriter.ts** | AnyRouter 请求/响应适配器：Claude Code 保留原始工具语义并注入 Anthropic 指纹，Codex 原生 Responses 透传，Google/Gemini GenerateContent 原生透传 | `rewriteForAnyRouter()`, `transformAnyRouterResponse()` |
 | **cli-protocol-adapter.ts** | 通用 CLI 协议适配器：在 Anthropic Messages、OpenAI Chat Completions 与 OpenAI Responses 之间执行单次无损子集转换，覆盖文本、函数工具、共享 `tool_choice`/并行调用控制、思考强度、流式 SSE 与非流式 JSON；不可等价字段以 `CliProtocolAdapterError` 中立跳过候选 | `adaptRequestToTargetProtocol()`, `transformTargetProtocolResponse()`, `CliProtocolAdapterError` |
@@ -76,7 +77,7 @@
 | **streaming-protocol-validator.ts** | Messages、Responses 与 Chat Completions 的有界增量 SSE 协议校验，维护终止、输出、usage 与工具参数状态 | `createIncrementalStreamingValidator()`, `StreamingProtocolValidationError` |
 | **route-model-registry-service.ts** | 模型注册表来源聚合、真实直连多 Key/托管本地 Key 模型候选、已选重定向自动收录与排除、手工/显式 override 展示项维护与厂商优先级配置 | `rebuildModelRegistry()`, `syncModelRegistrySources()` |
 | **route-analytics-service.ts** | 路由请求分析、token/缓存 token/延迟/状态码统计与对象级排行 | `recordRouteRequest()`, `getRouteObjectStats()` |
-| **route-history-service.ts** | History 时间桶聚合服务，将真实路由请求按 Messages、Responses、Chat Completions 等实际请求端点分轨聚合为 48h / 2h 成功率数据 | `getHistoryBuckets()` |
+| **route-history-service.ts** | 一次读取 48h 分析数据，按站点、账户和请求端点生成 2h 成功率轨道 | `getHistorySnapshot()`, `getHistoryBuckets()` |
 | **route-stats-service.ts** | 路径级三态熔断（阶梯打开 2/10/30 分钟 → 半开单探测 → 成功闭合）、站点级熔断（连续传输异常 / 同站点同模型 404 类）、通道统计内存批量 flush；路径状态热路径不等待落盘 | `recordRoutePathOutcome()`, `beginRoutePathAttempt()`, `getRoutePathDisabledUntil()`, `sortChannelsByScore()` |
 | **route-upstream-failure.ts** | 上游失败分类（请求侧/通道侧/瞬时/配额耗尽）、确证不可用原因解析、响应体摘要归一化、Retry-After 解析与聚合响应留存排序 | `classifyUpstreamFailure()`, `resolveRoutePathDisabledReason()`, `failureClassToOutcome()` |
 | **route-rule-engine.ts** | 规则匹配与命中解释；协议/模型提取、规则排序与匹配抽为独立纯函数 | `findMatchingProtocolRule()`, `sortRules()`, `detectSourceProtocolFromPath()`, `extractModelFromBody()` |
@@ -350,7 +351,7 @@ main.ts: app.whenReady()
 
 - 服务：`route:get-config` / `route:save-server-config` / `route:start-server` / `route:stop-server` / `route:get-runtime-status` / `route:regenerate-api-key`
 - 规则与模型：`route:list-rules` / `route:upsert-rule` / `route:delete-rule` / `route:get-model-registry` / `route:rebuild-model-registry` / `route:sync-model-registry-sources` / `route:refresh-model-metadata` / `route:upsert-model-display-item` / `route:delete-model-display-item` / `route:upsert-model-mapping-override` / `route:delete-model-mapping-override` / `route:save-cli-model-selections` / `route:save-cli-thinking-effort-selections`
-- 统计与日志：`route:get-analytics-overview` / `route:get-analytics-summary` / `route:get-analytics-distribution` / `route:get-object-stats` / `route:list-stats` / `route:reset-stats` / `route:reset-analytics` / `route:get-request-logs` / `route:clear-request-logs` / `route:fetch-latest-log` / `route:getHistoryBuckets` / `route:reset-path-states`
+- 统计与日志：`route:get-analytics-overview` / `route:get-analytics-summary` / `route:get-analytics-distribution` / `route:get-object-stats` / `route:list-stats` / `route:reset-stats` / `route:reset-analytics` / `route:get-request-logs` / `route:clear-request-logs` / `route:fetch-latest-log` / `route:getHistorySnapshot` / `route:getHistoryBuckets` / `route:reset-path-states`
 - 会话实例：`route:list-route-instances` / `route:create-armed-route-instance` / `route:update-route-instance` / `route:archive-route-instance` / `route:restore-route-instance` / `route:close-route-instance` / `route:cancel-armed-route-instance` / `route:update-session-settings` / `route:update-client-routing` / `route:clear-session-activity`
 - 会话规则与覆盖：`route:list-sessions` / `route:list-session-rules` / `route:upsert-session-rule` / `route:delete-session-rule` / `route:rollback-session-rule` / `route:list-session-candidates` / `route:upsert-session-override` / `route:delete-session-override`
 - profile 状态：`route:preview-profile-state-clear` / `route:clear-profile-state`

@@ -63,6 +63,7 @@ if (typeof window !== 'undefined') {
       getRequestLogs: vi.fn(),
       clearRequestLogs: vi.fn(),
       getHistoryBuckets: vi.fn(),
+      getHistorySnapshot: vi.fn(),
       onRequestLogAppended: vi.fn(),
       upsertModelDisplayItem: vi.fn(),
       resetPathStates: vi.fn(),

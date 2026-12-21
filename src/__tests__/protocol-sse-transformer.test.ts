@@ -228,6 +228,7 @@ describe('IncrementalProtocolSseTransformer', () => {
           sourceProtocol,
           targetProtocol,
           model: 'fixture-model',
+          includeStreamUsage: sourceProtocol === 'openai-chat-completions',
         });
         const input = buildFixture(targetProtocol);
         const chunks: Buffer[] = [];

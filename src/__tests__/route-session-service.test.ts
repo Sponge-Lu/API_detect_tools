@@ -5,10 +5,14 @@ import {
   ROUTE_RUNTIME_SLOT_ID_HEADER,
   ROUTE_RUNTIME_SLOT_LABEL_HEADER,
   ROUTE_SESSION_ID_HEADER,
+  ROUTE_SESSION_AUTO_ARCHIVE_DEFAULT_IDLE_HOURS,
+  ROUTE_SESSION_AUTO_ARCHIVE_MAX_IDLE_HOURS,
+  type RouteInstance,
   type RouteSessionRoutingConfig,
 } from '../shared/types/route-proxy';
 import {
   archiveRouteInstance,
+  autoArchiveRouteInstances,
   cancelArmedRouteInstance,
   closeRouteInstance,
   createArmedRouteInstance,
@@ -19,6 +23,7 @@ import {
   listRouteSessionCandidates,
   listRouteInstances,
   normalizeRouteInstanceCollections,
+  resolveAutoArchiveIdleHours,
   ROUTE_SESSION_CANDIDATE_MAX_COUNT,
   ROUTE_SESSION_CANDIDATE_MAX_VALUE_HASHES,
   ROUTE_SESSION_CANDIDATE_TTL_MS,
@@ -1894,5 +1899,148 @@ describe('route instance lifecycle', () => {
     expect(() => restoreRouteInstance(config, active.id)).toThrow('可恢复的路由实例不存在');
     expect(() => restoreRouteInstance(config, armed.id)).toThrow('可恢复的路由实例不存在');
     expect(() => restoreRouteInstance(config, 'missing')).toThrow('可恢复的路由实例不存在');
+  });
+});
+
+describe('idle route card auto archive', () => {
+  const HOUR = 3_600_000;
+  const NOW = 100_000 * HOUR;
+
+  function card(id: string, lastRequestAt: number, overrides: Partial<RouteInstance> = {}) {
+    return {
+      id,
+      profileId: 'profile-1',
+      display: {},
+      modelId: 'model-1',
+      reasoningEffort: 'medium',
+      routingState: 'active',
+      presenceState: 'unknown',
+      routeKey: {
+        agentId: 'deepseekHarness',
+        runtimeSlotId: `slot-${id}`,
+        sessionId: `session-${id}`,
+      },
+      createdAt: lastRequestAt,
+      lastRequestAt,
+      ...overrides,
+    } satisfies RouteInstance;
+  }
+
+  it('archives cards idle past the threshold and keeps cards still in use', () => {
+    const config = baseConfig();
+    const busy = card('busy', NOW - HOUR);
+    const boundary = card('boundary', NOW - 23 * HOUR);
+    const stale = card('stale', NOW - 25 * HOUR);
+    const terminated = card('terminated', NOW - 30 * HOUR, { routingState: 'closed' });
+    config.instances = {
+      [busy.id]: busy,
+      [boundary.id]: boundary,
+      [stale.id]: stale,
+      [terminated.id]: terminated,
+    };
+    config.currentRouteBySlot = { 'slot-busy': busy.id, 'slot-stale': stale.id };
+
+    const result = autoArchiveRouteInstances(config, NOW);
+
+    expect(result).toEqual({ archived: 2, closed: 1, ended: 0, idle: 2 });
+    expect(Object.keys(config.instances).sort()).toEqual(['boundary', 'busy']);
+    expect(config.currentRouteBySlot).toEqual({ 'slot-busy': busy.id });
+  });
+
+  it('archives a card as soon as its conversation ends, regardless of idle time', () => {
+    const config = baseConfig();
+    const endedCard = card('ended', NOW - 60_000);
+    const liveCard = card('live', NOW - 60_000);
+    config.instances = { [endedCard.id]: endedCard, [liveCard.id]: liveCard };
+
+    const result = autoArchiveRouteInstances(config, NOW, {
+      isSessionEnded: instance => instance.id === endedCard.id,
+    });
+
+    expect(result).toEqual({ archived: 1, closed: 1, ended: 1, idle: 0 });
+    expect(config.instances[endedCard.id]).toBeUndefined();
+    expect(config.instances[liveCard.id]).toBeDefined();
+  });
+
+  it('keeps pinned and ARMED cards untouched, even when the conversation ended', () => {
+    const config = baseConfig();
+    const pinned = card('pinned', NOW - 500 * HOUR, { pinned: true });
+    config.instances = { [pinned.id]: pinned };
+    const armed = createArmedRouteInstance(config, 'model-1', 'medium');
+
+    expect(autoArchiveRouteInstances(config, NOW, { isSessionEnded: () => true })).toEqual({
+      archived: 0,
+      closed: 0,
+      ended: 0,
+      idle: 0,
+    });
+    expect(config.instances[pinned.id]).toBeDefined();
+    expect(config.instances[armed.id]).toMatchObject({ routingState: 'armed' });
+  });
+
+  it('keeps cards without timestamps and archives nothing', () => {
+    const config = baseConfig();
+    const legacy: RouteInstance = {
+      id: 'legacy',
+      profileId: 'profile-1',
+      display: {},
+      modelId: 'model-1',
+      reasoningEffort: 'medium',
+      routingState: 'active',
+      presenceState: 'unknown',
+      routeKey: {
+        agentId: 'deepseekHarness',
+        runtimeSlotId: 'slot-legacy',
+        sessionId: 'session-legacy',
+      },
+    };
+    config.instances = { [legacy.id]: legacy };
+
+    expect(autoArchiveRouteInstances(config, NOW)).toEqual({
+      archived: 0,
+      closed: 0,
+      ended: 0,
+      idle: 0,
+    });
+    expect(config.instances[legacy.id]).toBeDefined();
+  });
+
+  it('detaches a fresh child card from its archived parent instead of leaving a dangling lineage', () => {
+    const config = baseConfig();
+    const parent = card('parent', NOW - 100 * HOUR);
+    const child = card('child', NOW - HOUR, { parentInstanceId: parent.id, childOrdinal: 1 });
+    config.instances = { [parent.id]: parent, [child.id]: child };
+
+    const result = autoArchiveRouteInstances(config, NOW);
+
+    expect(result.archived).toBe(1);
+    expect(config.instances[parent.id]).toBeUndefined();
+    expect(config.instances[child.id].parentInstanceId).toBeUndefined();
+    expect(config.instances[child.id].childOrdinal).toBe(1);
+  });
+
+  it('defaults the idle fallback to 24 hours, honours an explicit value, and clamps the maximum', () => {
+    expect(resolveAutoArchiveIdleHours({})).toBe(ROUTE_SESSION_AUTO_ARCHIVE_DEFAULT_IDLE_HOURS);
+    expect(ROUTE_SESSION_AUTO_ARCHIVE_DEFAULT_IDLE_HOURS).toBe(24);
+    expect(resolveAutoArchiveIdleHours({ autoArchiveIdleHours: 0 })).toBe(0);
+    expect(resolveAutoArchiveIdleHours({ autoArchiveIdleHours: 5 })).toBe(5);
+    expect(resolveAutoArchiveIdleHours({ autoArchiveIdleHours: 100_000 })).toBe(
+      ROUTE_SESSION_AUTO_ARCHIVE_MAX_IDLE_HOURS
+    );
+  });
+
+  it('skips the idle fallback when disabled but still clears ended conversations', () => {
+    const config = baseConfig();
+    config.autoArchiveIdleHours = 0;
+    const stale = card('stale', NOW - 5_000 * HOUR);
+    const endedCard = card('ended', NOW - HOUR);
+    config.instances = { [stale.id]: stale, [endedCard.id]: endedCard };
+
+    const result = autoArchiveRouteInstances(config, NOW, {
+      isSessionEnded: instance => instance.id === endedCard.id,
+    });
+
+    expect(result).toEqual({ archived: 1, closed: 1, ended: 1, idle: 0 });
+    expect(config.instances[stale.id]).toBeDefined();
   });
 });

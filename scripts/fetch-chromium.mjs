@@ -32,7 +32,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
-export const CHROMIUM_VERSION = '155.0.8059.39';
+export const CHROMIUM_VERSION = '158.0.8127.88';
 const CFT_INDEX_URL =
   'https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json';
 
@@ -126,13 +126,26 @@ async function fetchJson(url) {
   return res.json();
 }
 
+/** 单次下载最长持续时间；中断后按 Range 续传，慢链路重试也能累积进度 */
+const DOWNLOAD_TIMEOUT_MS = 20 * 60 * 1000;
+
 async function downloadFile(url, destFile) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(600000) });
+  const existing = existsSync(destFile) ? statSync(destFile).size : 0;
+  const res = await fetch(url, {
+    headers: existing > 0 ? { Range: `bytes=${existing}-` } : undefined,
+    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+  });
   if (!res.ok) throw new Error(`下载失败 ${res.status}: ${url}`);
   if (!res.body) throw new Error(`响应无内容: ${url}`);
-  await pipeline(Readable.fromWeb(res.body), createWriteStream(destFile));
-  const length = Number(res.headers.get('content-length'));
-  if (length && statSync(destFile).size !== length) throw new Error('Incomplete browser download');
+
+  const resuming = res.status === 206 && existing > 0;
+  const expected = Number(res.headers.get('content-length')) + (resuming ? existing : 0);
+  await pipeline(
+    Readable.fromWeb(res.body),
+    createWriteStream(destFile, { flags: resuming ? 'a' : 'w' })
+  );
+  if (expected && statSync(destFile).size !== expected)
+    throw new Error('Incomplete browser download');
 }
 
 /** 用 tar（win/mac 自带 bsdtar，可解 zip）或 unzip（linux）解压 */
@@ -162,6 +175,21 @@ function flattenExtracted(extractDir, platformDir) {
   }
 }
 
+function prepareWindowsChromium(directory, platform) {
+  if (process.platform !== 'win32' || platform !== 'win32') return;
+
+  // 解包文件可能继承工作区的 Low 完整性。Chrome 沙箱也需要加载同目录的 DLL。
+  const result = spawnSync(
+    'icacls.exe',
+    [directory, '/setintegritylevel', '(OI)(CI)M', '/T', '/Q'],
+    { encoding: 'utf8', windowsHide: true }
+  );
+  if (result.error || result.status !== 0) {
+    const detail = result.error?.message || result.stderr?.trim() || result.stdout?.trim();
+    throw new Error(`无法设置内置 Chromium 的 Windows 完整性级别: ${detail || result.status}`);
+  }
+}
+
 export async function ensureChromium(options) {
   const cftPlatform = cftPlatformName(options.platform, options.arch);
   const dirName = `${buildOsName(options.platform)}-${options.arch}`;
@@ -176,6 +204,7 @@ export async function ensureChromium(options) {
     isValidInstall(platformDir, executable, options.version) &&
     !options.channel
   ) {
+    if (!options.dryRun) prepareWindowsChromium(platformDir, options.platform);
     console.log(
       `[fetch:chromium] 已存在（版本 ${readFileSync(markerPath, 'utf8').trim()}），跳过。需要重下请加 --force`
     );
@@ -220,8 +249,11 @@ export async function ensureChromium(options) {
     mkdirSync(stagedDir);
     flattenExtracted(extractDir, stagedDir);
     writeFileSync(path.join(stagedDir, 'VERSION'), version + String.fromCharCode(10), 'utf8');
+    // 平台目录内容被 .gitignore 忽略，仅 .gitkeep 入库；重装时必须保留占位文件
+    writeFileSync(path.join(stagedDir, '.gitkeep'), '');
     if (!isValidInstall(stagedDir, executable, version))
       throw new Error('Incomplete browser installation');
+    prepareWindowsChromium(stagedDir, options.platform);
     if (existsSync(platformDir)) renameSync(platformDir, backup);
     try {
       renameSync(stagedDir, platformDir);

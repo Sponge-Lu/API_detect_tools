@@ -1,6 +1,7 @@
 import type { Config } from '../../shared/types/renderer-config';
 import {
   BUILTIN_GROUP_IDS,
+  getCachedDetectionModels,
   isSiteCheckinEnabled,
   type DetectionCacheData,
 } from '../../shared/types/site';
@@ -100,7 +101,10 @@ function getCacheMetrics(cache: CacheLike | undefined, now: Date) {
       typeof cache?.last_refresh === 'number' && Number.isFinite(cache.last_refresh)
         ? cache.last_refresh
         : 0,
-    modelNames: [...(cache?.models || []), ...Object.keys(cache?.model_pricing?.data || {})],
+    modelNames: [
+      ...getCachedDetectionModels(cache),
+      ...(cache?.models_only ? [] : Object.keys(cache?.model_pricing?.data || {})),
+    ],
     hasError: Boolean(cache?.error) || cache?.status === '失败',
     supportsCheckin,
     pendingCheckins: supportsCheckin && !completedCheckin ? 1 : 0,

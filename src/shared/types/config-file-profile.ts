@@ -1,7 +1,16 @@
-import type { CliTargetProtocol } from './cli-config';
+import { BUILTIN_CLI_TYPES, type CliTargetProtocol } from './cli-config';
+
+export const CLAUDE_DESKTOP_CONFIG_PROFILE_ID = 'example:claude-desktop';
+export const CONFIG_FILE_BUILTIN_TYPES = [
+  ...BUILTIN_CLI_TYPES,
+  'claudeDesktop',
+  'deepseekHarness',
+] as const;
+export const CONFIG_FILE_PROFILE_STORAGE_VERSION = 5;
 
 export const AGENT_LOGO_IDS = [
   'claudeCode',
+  'claudeDesktop',
   'codex',
   'deepseekHarness',
   'openCode',
@@ -81,10 +90,14 @@ export interface ConfigFileDefinition {
 }
 
 export interface ConfigFileBuiltinMetadata {
-  clientType: 'claudeCode' | 'codex' | 'openCode' | 'grokBuild' | 'deepseekHarness';
+  clientType: (typeof CONFIG_FILE_BUILTIN_TYPES)[number];
   version: number;
   fingerprint: string;
   migrationSourceId?: string;
+}
+
+export function isClaudeDesktopConfigProfile(profile: ConfigFileProfile): boolean {
+  return profile.builtin?.clientType === 'claudeDesktop';
 }
 
 export type SessionRecordFormat = 'json' | 'jsonl';

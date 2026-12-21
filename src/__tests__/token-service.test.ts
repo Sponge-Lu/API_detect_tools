@@ -317,6 +317,48 @@ describe('initializeSiteAccount site_type 驱动', () => {
     expect(chromeManager.createAccessTokenForLogin).not.toHaveBeenCalled();
   });
 
+  it('提供 Access Token 时应直接请求用户信息，不读取浏览器登录态或创建令牌', async () => {
+    const { TokenService, httpGet } = await loadTokenServiceModule(null, {
+      siteType: 'newapi',
+      httpGetImpl: vi.fn(async (url: string) => {
+        if (url.endsWith('/api/user/self')) {
+          return { status: 200, data: { success: true, data: { id: 9, username: 'manual-user' } } };
+        }
+        return { status: 200, data: { success: true, data: { system_name: 'Manual Site' } } };
+      }),
+    });
+
+    const { ChromeManager } = await import('../main/chrome-manager');
+    const chromeManager = Object.assign(new ChromeManager(), {
+      getLocalStorageData: vi.fn(),
+      createAccessTokenForLogin: vi.fn(),
+    });
+
+    const service = new TokenService(chromeManager);
+    const result = await service.initializeSiteAccount(
+      'https://demo.example.com',
+      true,
+      600000,
+      undefined,
+      { loginMode: true, accessToken: 'manual-access-token' }
+    );
+
+    expect(chromeManager.getLocalStorageData).not.toHaveBeenCalled();
+    expect(chromeManager.createAccessTokenForLogin).not.toHaveBeenCalled();
+    expect(httpGet).toHaveBeenCalledWith(
+      'https://demo.example.com/api/user/self',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer manual-access-token' }),
+      })
+    );
+    expect(result).toMatchObject({
+      user_id: 9,
+      username: 'manual-user',
+      access_token: 'manual-access-token',
+      site_name: 'Manual Site',
+    });
+  });
+
   it('sub2api 初始化时应预取首个 API Key 供新增站点表单回填', async () => {
     const { TokenService } = await loadTokenServiceModule(null, {
       siteType: 'sub2api',

@@ -11,6 +11,7 @@
 import { randomUUID } from 'crypto';
 import type { CliTargetProtocol } from '../shared/types/cli-config';
 import type { RouteCliType } from '../shared/types/route-proxy';
+import { mergeRequestUrlQuery } from './route-proxy-shared';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -48,7 +49,7 @@ type NormalizedPart =
   | { kind: 'tool_call'; toolCall: NormalizedToolCall }
   | { kind: 'tool_result'; toolResult: NormalizedToolResult };
 
-type NormalizedRole = 'system' | 'user' | 'assistant';
+type NormalizedRole = 'system' | 'developer' | 'user' | 'assistant';
 
 interface NormalizedMessage {
   role: NormalizedRole;
@@ -88,6 +89,7 @@ export type CliProtocolResponseAdapter =
       targetProtocol: Exclude<CliTargetProtocol, 'native'>;
       model: string;
       stream: boolean;
+      includeStreamUsage?: boolean;
     };
 
 export interface CliProtocolRewriteResult {
@@ -587,8 +589,7 @@ function parseCodexRequest(
         continue;
       }
       // message item
-      const role: NormalizedRole =
-        normalizeText(record.role) === 'assistant' ? 'assistant' : 'user';
+      const role = normalizeOpenAiRole(record.role);
       const text = parseCodexInputContent(record.content ?? record.input ?? record);
       if (text) {
         messages.push({ role, parts: [{ kind: 'text', text }] });
@@ -613,6 +614,10 @@ function parseCodexRequest(
     toolChoice: readToolChoice(cleaned, 'openai-responses'),
     parallelToolCalls: readParallelToolCalls(cleaned, 'openai-responses'),
   };
+}
+
+function normalizeOpenAiRole(role: unknown): NormalizedRole {
+  return role === 'assistant' || role === 'system' || role === 'developer' ? role : 'user';
 }
 
 function parseOpenAiChatContent(content: unknown): string {
@@ -640,11 +645,10 @@ function parseOpenAiChatRequest(
   for (const raw of Array.isArray(cleaned.messages) ? cleaned.messages : []) {
     const record = normalizeObject(raw);
     const roleRaw = normalizeText(record.role);
-    const role: NormalizedRole =
-      roleRaw === 'assistant' ? 'assistant' : roleRaw === 'system' ? 'system' : 'user';
+    const role = normalizeOpenAiRole(roleRaw);
     const parts: NormalizedPart[] = [];
     const text = parseOpenAiChatContent(record.content);
-    if (text) {
+    if (text && roleRaw !== 'tool') {
       parts.push({ kind: 'text', text });
     }
 
@@ -1143,7 +1147,7 @@ function validateResponsesRequest(
       targetProtocol
     );
     const role = normalizeText(record.role);
-    if (role !== 'user' && role !== 'assistant') {
+    if (!['system', 'developer', 'user', 'assistant'].includes(role)) {
       throwUnsupported(`unsupported_field:input[${index}].role`, sourceCliType, targetProtocol);
     }
     validateTextContent(record.content, `input[${index}].content`, sourceCliType, targetProtocol);
@@ -1164,6 +1168,7 @@ function validateChatRequest(
       'stream',
       'tools',
       'max_completion_tokens',
+      'stream_options',
       'max_tokens',
       'temperature',
       'top_p',
@@ -1182,6 +1187,26 @@ function validateChatRequest(
   validateReasoningObject(body.reasoning, 'reasoning', sourceCliType, targetProtocol);
   validateReasoningScalars(body, sourceCliType, targetProtocol);
   validateToolChoice(body.tool_choice, 'openai-chat-completions', sourceCliType, targetProtocol);
+  if (body.stream_options != null) {
+    const options = normalizeObject(body.stream_options);
+    if (body.stream !== true || options !== body.stream_options) {
+      throwUnsupported('unsupported_field:request.stream_options', sourceCliType, targetProtocol);
+    }
+    assertAllowedKeys(
+      options,
+      new Set(['include_usage']),
+      'stream_options',
+      sourceCliType,
+      targetProtocol
+    );
+    if (options.include_usage !== undefined && typeof options.include_usage !== 'boolean') {
+      throwUnsupported(
+        'unsupported_field:stream_options.include_usage',
+        sourceCliType,
+        targetProtocol
+      );
+    }
+  }
   validateParallelToolCalls(body.parallel_tool_calls, sourceCliType, targetProtocol);
   for (const [messageIndex, message] of (Array.isArray(body.messages)
     ? body.messages
@@ -1196,7 +1221,7 @@ function validateChatRequest(
       targetProtocol
     );
     const role = normalizeText(record.role);
-    if (!['system', 'user', 'assistant', 'tool'].includes(role)) {
+    if (!['system', 'developer', 'user', 'assistant', 'tool'].includes(role)) {
       throwUnsupported(
         `unsupported_field:messages[${messageIndex}].role`,
         sourceCliType,
@@ -1298,9 +1323,9 @@ function normalizeSourceRequest(
 
 /* ============================== Target Request Builders ============================== */
 
-function collectSystemText(request: NormalizedRequest): string {
+function collectSystemText(request: NormalizedRequest, includeDeveloper = false): string {
   return request.messages
-    .filter(msg => msg.role === 'system')
+    .filter(msg => msg.role === 'system' || (includeDeveloper && msg.role === 'developer'))
     .flatMap(msg => msg.parts)
     .filter((part): part is { kind: 'text'; text: string } => part.kind === 'text')
     .map(part => part.text)
@@ -1338,10 +1363,10 @@ function buildOpenAiToolChoice(
 }
 
 function buildAnthropicBody(request: NormalizedRequest): JsonRecord {
-  const system = collectSystemText(request);
+  const system = collectSystemText(request, true);
   const messages: JsonRecord[] = [];
   for (const msg of request.messages) {
-    if (msg.role === 'system') continue;
+    if (msg.role === 'system' || msg.role === 'developer') continue;
     const role = msg.role === 'assistant' ? 'assistant' : 'user';
     const content: JsonRecord[] = [];
     for (const part of msg.parts) {
@@ -1400,12 +1425,14 @@ function buildAnthropicBody(request: NormalizedRequest): JsonRecord {
 
 function buildOpenAiChatBody(request: NormalizedRequest): JsonRecord {
   const messages: JsonRecord[] = [];
-  const systemText = collectSystemText(request);
-  if (systemText) {
-    messages.push({ role: 'system', content: systemText });
-  }
   for (const msg of request.messages) {
-    if (msg.role === 'system') continue;
+    if (msg.role === 'system' || msg.role === 'developer') {
+      const content = msg.parts
+        .flatMap(part => (part.kind === 'text' ? [part.text] : []))
+        .join('\n');
+      messages.push({ role: msg.role, content });
+      continue;
+    }
     if (msg.role === 'assistant') {
       const textPieces: string[] = [];
       const toolCalls: JsonRecord[] = [];
@@ -1606,6 +1633,12 @@ export function adaptRequestToTargetProtocol(
       : targetProtocol === 'openai-responses'
         ? buildOpenAiResponsesBody(normalized)
         : buildOpenAiChatBody(normalized);
+  const upstreamPath =
+    targetProtocol === 'anthropic-messages'
+      ? '/v1/messages'
+      : targetProtocol === 'openai-responses'
+        ? '/v1/responses'
+        : '/v1/chat/completions';
 
   return {
     body: Buffer.from(JSON.stringify(body), 'utf-8'),
@@ -1615,17 +1648,16 @@ export function adaptRequestToTargetProtocol(
       ...(targetProtocol === 'anthropic-messages' ? { 'anthropic-version': '2023-06-01' } : {}),
     },
     upstreamMethod: 'POST',
-    upstreamPath:
-      targetProtocol === 'anthropic-messages'
-        ? '/v1/messages'
-        : targetProtocol === 'openai-responses'
-          ? '/v1/responses'
-          : '/v1/chat/completions',
+    upstreamPath: mergeRequestUrlQuery(upstreamPath, requestUrl),
     upstreamCliType: targetProtocol === 'anthropic-messages' ? 'claudeCode' : 'codex',
     responseAdapter: {
       type: 'source',
       sourceCliType,
       sourceProtocol: resolvedSourceProtocol,
+      ...(resolvedSourceProtocol === 'openai-chat-completions' &&
+      normalizeObject(parsedBody.stream_options).include_usage === true
+        ? { includeStreamUsage: true }
+        : {}),
       targetProtocol,
       model: normalized.model,
       stream: normalized.stream,
@@ -2290,7 +2322,11 @@ function buildOpenAiChatResponseObject(model: string, response: NormalizedRespon
   };
 }
 
-function buildOpenAiChatSse(model: string, response: NormalizedResponse): Buffer {
+function buildOpenAiChatSse(
+  model: string,
+  response: NormalizedResponse,
+  includeUsage = false
+): Buffer {
   const id = genMessageId('chatcmpl');
   const created = Math.floor(Date.now() / 1000);
   const chunks: string[] = [
@@ -2300,6 +2336,7 @@ function buildOpenAiChatSse(model: string, response: NormalizedResponse): Buffer
       created,
       model,
       choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }],
+      ...(includeUsage && { usage: null }),
     })}\n\n`,
   ];
 
@@ -2313,6 +2350,7 @@ function buildOpenAiChatSse(model: string, response: NormalizedResponse): Buffer
         created,
         model,
         choices: [{ index: 0, delta: { content: delta }, finish_reason: null }],
+        ...(includeUsage && { usage: null }),
       })}\n\n`
     );
   }
@@ -2330,9 +2368,22 @@ function buildOpenAiChatSse(model: string, response: NormalizedResponse): Buffer
           finish_reason: mapChatFinishReason(response.finishReason),
         },
       ],
-    })}\n\n`,
-    'data: [DONE]\n\n'
+      ...(includeUsage && { usage: null }),
+    })}\n\n`
   );
+  if (includeUsage) {
+    chunks.push(
+      sseEvent(null, {
+        id,
+        object: 'chat.completion.chunk',
+        created,
+        model,
+        choices: [],
+        usage: buildOpenAiChatUsage(response.usage),
+      })
+    );
+  }
+  chunks.push('data: [DONE]\n\n');
 
   return Buffer.from(chunks.join(''), 'utf-8');
 }
@@ -2391,7 +2442,7 @@ export function transformTargetProtocolResponse(params: {
   }
 
   const body = params.adapter.stream
-    ? buildOpenAiChatSse(params.adapter.model, normalized)
+    ? buildOpenAiChatSse(params.adapter.model, normalized, params.adapter.includeStreamUsage)
     : Buffer.from(
         JSON.stringify(buildOpenAiChatResponseObject(params.adapter.model, normalized)),
         'utf-8'

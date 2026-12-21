@@ -19,9 +19,11 @@ import {
   runEndpointTest,
   saveEndpointTestSelection,
 } from '../endpoint-test-service';
-import { getHistoryBuckets } from '../route-history-service';
+import { getHistoryBuckets, getHistorySnapshot } from '../route-history-service';
+import { readDshSessionTurnState } from '../dsh-session-projection';
 import {
   archiveRouteInstance,
+  autoArchiveRouteInstances,
   cancelArmedRouteInstance,
   clearRouteSessionActivities,
   closeRouteInstance,
@@ -44,6 +46,7 @@ import type {
   RouteHistoryBucketsQuery,
   RouteSessionOverride,
   RouteSessionExtractionRule,
+  RouteInstance,
   RouteInstanceUpdate,
   RouteClientRoutingConfig,
   GlobalModelRoute,
@@ -63,6 +66,23 @@ const log = Logger.scope('RouteHandlers');
 
 const ok = <T>(data?: T) => ({ success: true, data });
 const err = (msg: string) => ({ success: false, error: msg });
+
+/**
+ * 会话卡片回收的巡检间隔：路由页每 3 秒轮询一次卡片列表，这里节流到 5 秒，
+ * 使「对话结束」能在数秒内反映到卡片列表，同时避免每次轮询都读投影文件。
+ */
+const ROUTE_AUTO_ARCHIVE_SWEEP_INTERVAL_MS = 5_000;
+let lastRouteAutoArchiveSweepAt = 0;
+
+/**
+ * DSH 卡片是否已随回合结束：投影必须已经覆盖这张卡的最后一次请求，
+ * 否则说明落盘内容仍是上一轮的状态，不能据此删卡。
+ */
+function isDshSessionTurnEnded(instance: RouteInstance): boolean {
+  if (instance.routeKey?.agentId !== 'deepseekHarness') return false;
+  const state = readDshSessionTurnState(instance.routeKey.sessionId);
+  return state.status === 'ended' && (instance.lastRequestAt ?? 0) <= state.projectedAt;
+}
 
 export function registerRouteHandlers() {
   // ============= 配置与服务器 =============
@@ -312,11 +332,31 @@ export function registerRouteHandlers() {
 
   handleStorageIpc('route:list-route-instances', async () => {
     try {
+      const now = Date.now();
+      const shouldSweep = now - lastRouteAutoArchiveSweepAt >= ROUTE_AUTO_ARCHIVE_SWEEP_INTERVAL_MS;
+      if (shouldSweep) lastRouteAutoArchiveSweepAt = now;
       return await unifiedConfigManager.mutateConfig(async () => {
-        const config = structuredClone(unifiedConfigManager.getRoutingConfig().sessionRouting);
+        const config = unifiedConfigManager.getRoutingConfig().sessionRouting;
         if (!config) return ok([]);
-        normalizeRouteInstanceCollections(config);
-        return ok(listRouteInstances(config));
+        if (shouldSweep) {
+          try {
+            const archived = autoArchiveRouteInstances(config, now, {
+              isSessionEnded: isDshSessionTurnEnded,
+            });
+            if (archived.archived > 0) {
+              await unifiedConfigManager.saveConfig();
+              log.info('Session route cards archived', archived);
+            }
+          } catch (error) {
+            // 回收失败不能连带卡片列表不可用，下一轮巡检再重试。
+            log.warn('Session route card sweep failed', {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+        const snapshot = structuredClone(config);
+        normalizeRouteInstanceCollections(snapshot);
+        return ok(listRouteInstances(snapshot));
       });
     } catch (e: any) {
       return err(e.message);
@@ -663,6 +703,14 @@ export function registerRouteHandlers() {
   });
 
   // ============= History 时间桶聚合 =============
+
+  handleStorageIpc('route:getHistorySnapshot', async () => {
+    try {
+      return ok(getHistorySnapshot());
+    } catch (error) {
+      return err(error instanceof Error ? error.message : String(error));
+    }
+  });
 
   handleStorageIpc('route:getHistoryBuckets', async (_, query: RouteHistoryBucketsQuery) => {
     try {

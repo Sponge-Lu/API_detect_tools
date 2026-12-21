@@ -541,7 +541,7 @@ export const useUIStore = create<UIState>()(
     }),
     {
       name: 'api-hub-ui-storage',
-      version: 6,
+      version: 7,
       partialize: state => ({
         sidebarDisplayMode: state.sidebarDisplayMode,
         columnWidths: state.columnWidths,
@@ -598,12 +598,16 @@ export const useUIStore = create<UIState>()(
           columnWidthsVersion: currentVersion,
         };
       },
-      migrate: (persistedState: any, _version: number) => {
+      migrate: (persistedState: any, version: number) => {
         // 迁移旧的 activeTab 值：'cli' 和 'usability' → 'sites'
         if (persistedState && typeof persistedState === 'object') {
           const activeTab = persistedState.activeTab;
           if (activeTab === 'cli' || activeTab === 'usability') {
             persistedState.activeTab = 'sites';
+          }
+          // The old header saved this endpoint automatically as its default.
+          if (version < 7 && persistedState.historyTargetEndpoint === '/v1/messages') {
+            persistedState.historyTargetEndpoint = null;
           }
         }
         return persistedState as UIState;

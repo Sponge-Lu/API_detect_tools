@@ -138,6 +138,70 @@ describe('SiteEditor', () => {
     );
   });
 
+  it('填写 Access Token 时应直接获取信息且不启动浏览器', async () => {
+    vi.useFakeTimers();
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const electronAPI = window.electronAPI;
+    electronAPI.token.initializeSite.mockResolvedValue({
+      success: true,
+      data: {
+        user_id: 9,
+        site_name: 'New API Site',
+        site_url: 'https://example.com',
+        access_token: 'manual-token',
+        site_type: 'newapi',
+      },
+    });
+
+    render(
+      <SiteEditor
+        editingAccount={null}
+        onSave={onSave}
+        onCancel={vi.fn()}
+        groups={[{ id: 'default', name: '默认分组' }]}
+        defaultGroupId="default"
+      />
+    );
+
+    fireEvent.change(screen.getByPlaceholderText('https://api.example.com'), {
+      target: { value: 'https://example.com' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('新版 New API 请先手动创建 Token 后填入'), {
+      target: { value: 'manual-token' },
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '获取信息' }));
+    });
+
+    expect(electronAPI.launchChromeForLogin).not.toHaveBeenCalled();
+    expect(electronAPI.token.initializeSite).toHaveBeenCalledWith(
+      'https://example.com',
+      'manual-token'
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      vi.advanceTimersByTime(1000);
+    });
+
+    expect(screen.getByText('man...oken')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '保存站点' }));
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'New API Site',
+        system_token: 'manual-token',
+        user_id: '9',
+      }),
+      expect.objectContaining({
+        systemToken: 'manual-token',
+        userId: '9',
+        authSource: 'manual',
+      })
+    );
+  });
+
   it('编辑账户时应回传账户名称用于持久化', async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
 

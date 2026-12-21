@@ -194,6 +194,16 @@ describe('EndpointTestPanel', () => {
     expect(
       screen.getByRole('button', { name: '折叠 Anthropic Messages cURL 编辑器' })
     ).toHaveAttribute('aria-expanded', 'true');
+
+    fireEvent.click(screen.getByRole('button', { name: '展开 OpenAI Responses cURL 编辑器' }));
+    const responsesCurl = screen.getByLabelText('OpenAI Responses cURL') as HTMLTextAreaElement;
+    expect(responsesCurl.value).toContain('"max_output_tokens": 256');
+
+    fireEvent.click(
+      screen.getByRole('button', { name: '展开 OpenAI Chat Completions cURL 编辑器' })
+    );
+    const chatCurl = screen.getByLabelText('OpenAI Chat Completions cURL') as HTMLTextAreaElement;
+    expect(chatCurl.value).toContain('"max_tokens": 256');
   });
 
   it('keeps route configuration controls out of the endpoint test panel', async () => {

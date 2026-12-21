@@ -34,7 +34,7 @@ import {
   inferRouteModelVendor,
   parseRouteOverrideDisplayItemId,
 } from '../shared/types/route-proxy';
-import { BUILTIN_GROUP_IDS, isApiKeyActive } from '../shared/types/site';
+import { BUILTIN_GROUP_IDS, getCachedDetectionModels, isApiKeyActive } from '../shared/types/site';
 import type { AccountCredential, ApiKeyInfo, ModelPricingData } from '../shared/types/site';
 import { normalizeCustomCliApiKeys, type CustomCliConfig } from '../shared/types/custom-cli-config';
 import { resolveApiKeyId } from './api-key-identity';
@@ -549,7 +549,7 @@ async function rebuildModelRegistryInternal(force?: boolean): Promise<RouteModel
     for (const account of siteAccounts) {
       const models = Array.from(
         new Set([
-          ...(account.cached_data?.models || []),
+          ...getCachedDetectionModels(account.cached_data),
           ...(account.local_api_keys || []).flatMap(apiKey => apiKey.models),
         ])
       );
@@ -598,8 +598,8 @@ async function rebuildModelRegistryInternal(force?: boolean): Promise<RouteModel
       }
     }
 
-    if (siteAccounts.length === 0 && site.cached_data?.models) {
-      for (const model of site.cached_data.models) {
+    if (siteAccounts.length === 0) {
+      for (const model of getCachedDetectionModels(site.cached_data)) {
         processModelSource(detectedEntries, sourcePool, overrideBySource, {
           siteId: site.id,
           siteName: site.name,

@@ -12,13 +12,14 @@ import {
   type RouteRule,
   type RoutingConfig,
 } from '../shared/types/route-proxy';
+import { CLAUDE_DESKTOP_CONFIG_PROFILE_ID } from '../shared/types/config-file-profile';
 import type { Config } from '../renderer/App';
 import { LogsPage } from '../renderer/pages/LogsPage';
 import { useConfigStore } from '../renderer/store/configStore';
 import { useRouteStore } from '../renderer/store/routeStore';
 
 const ROUTE_LOG_RESPONSIVE_GRID_TEMPLATE =
-  'minmax(6.5rem,6.5fr) minmax(6.5rem,6.5fr) minmax(4rem,4fr) minmax(calc(12.5rem + 2ch),14.5fr) minmax(10rem,10fr) minmax(4rem,4fr) minmax(5.25rem,5.25fr) minmax(2.75rem,2.75fr) minmax(5.25rem,5.25fr)';
+  'minmax(6.5rem,6.5fr) minmax(10rem,10fr) minmax(6.5rem,6.5fr) minmax(4rem,4fr) minmax(calc(12.5rem + 2ch),14.5fr) minmax(10rem,10fr) minmax(4rem,4fr) minmax(5.25rem,5.25fr) minmax(2.75rem,2.75fr) minmax(4rem,4fr)';
 const ROUTE_LOG_TOKEN_GRID_TEMPLATE = 'repeat(2, minmax(0, 1fr))';
 
 function buildRouteLog(
@@ -30,6 +31,7 @@ function buildRouteLog(
     requestId: partial.requestId,
     attempt: partial.attempt,
     cliType: partial.cliType,
+    profileId: partial.profileId,
     agentId: partial.agentId ?? 'codex',
     agentName: partial.agentName ?? 'Codex',
     routeInstanceId: partial.routeInstanceId,
@@ -624,10 +626,10 @@ describe('LogsPage', () => {
     );
     const header = screen.getByTestId('route-request-log-header');
     expect(header).toHaveTextContent(
-      'Agent原始模型思考强度路由目标Token（输入/输出 · 写/缓存读）预计金额用时/首字状态时间'
+      'Agent端点原始模型思考强度路由目标Token（输入/输出 · 写/缓存读）预计金额用时/首字状态时间'
     );
     expect(header.parentElement).toHaveClass('w-full');
-    expect(header.parentElement).toHaveStyle({ minWidth: 'calc(59rem + 2ch)' });
+    expect(header.parentElement).toHaveStyle({ minWidth: 'calc(67rem + 2ch)' });
     expect(header.style.gridTemplateColumns).toBe(ROUTE_LOG_RESPONSIVE_GRID_TEMPLATE);
     expect(screen.queryByRole('button', { name: '刷新' })).not.toBeInTheDocument();
     expect(screen.getByText('总尝试').parentElement).toHaveTextContent('总尝试4');
@@ -642,7 +644,7 @@ describe('LogsPage', () => {
     expect(screen.queryByText('中性')).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getAllByTestId('route-request-log-row')).toHaveLength(4));
     const rows = screen.getAllByTestId('route-request-log-row');
-    expect(rows[0]).toHaveClass('px-4', 'py-2', '[contain-intrinsic-size:64px]');
+    expect(rows[0]).toHaveClass('px-4', 'py-2', '[contain-intrinsic-size:80px]');
     expect(rows[0]).not.toHaveClass('py-4');
     expect(screen.queryByText('HTTP 502')).not.toBeInTheDocument();
     const tableLine = within(rows[0]).getByTestId('route-request-table-line');
@@ -673,7 +675,7 @@ describe('LogsPage', () => {
     expect(failureInfo).toHaveTextContent('no_matching_rule');
     expect(failureInfo.style.gridTemplateColumns).toBe(ROUTE_LOG_RESPONSIVE_GRID_TEMPLATE);
     expect(failureInfo).toHaveClass('gap-x-1');
-    expect(failureInfo.firstElementChild).toHaveClass('col-start-2', 'col-span-8');
+    expect(failureInfo.firstElementChild).toHaveClass('col-start-2', 'col-span-9');
     expect(within(rows[1]).queryByTestId('route-request-failure-info')).not.toBeInTheDocument();
     const tokenSummary = within(rows[0]).getByTestId('route-request-token-summary');
     expect(tokenSummary).toHaveTextContent('IN 100OUT 50C.W 20C.R 40');
@@ -1392,6 +1394,17 @@ describe('LogsPage', () => {
           error: 'claude_failed',
         }),
         buildRouteLog({
+          id: 'route-filter-claude-desktop',
+          requestId: 'claude-desktop-filter',
+          cliType: 'claudeCode',
+          profileId: CLAUDE_DESKTOP_CONFIG_PROFILE_ID,
+          agentId: 'claude-agent',
+          agentName: 'Claude Code',
+          attempt: 1,
+          outcome: 'success',
+          createdAt: 225,
+        }),
+        buildRouteLog({
           id: 'route-filter-grok',
           requestId: 'grok-filter',
           cliType: 'grokBuild',
@@ -1416,14 +1429,24 @@ describe('LogsPage', () => {
 
     render(<LogsPage />);
 
-    await waitFor(() => expect(screen.getAllByTestId('route-request-log-row')).toHaveLength(4));
-    expect(screen.getAllByTestId('route-request-log-row')).toHaveLength(4);
-    const rows = screen.getAllByTestId('route-request-log-row');
-    expect(within(rows[1]).getByTestId('route-request-agent')).toHaveTextContent('Claude Code');
-    expect(
-      within(rows[1]).getByTestId('route-request-agent').querySelector('[data-agent-logo]')
-    ).toHaveAttribute('data-agent-logo', 'claudeCode');
-    expect(screen.getByText('总尝试').parentElement).toHaveTextContent('总尝试4');
+    await waitFor(() => expect(screen.getAllByTestId('route-request-log-row')).toHaveLength(5));
+    const codeAgent = within(getRouteLogRowByRequestId('claude-filter')).getByTestId(
+      'route-request-agent'
+    );
+    const desktopAgent = within(getRouteLogRowByRequestId('claude-desktop-filter')).getByTestId(
+      'route-request-agent'
+    );
+    expect(codeAgent).toHaveTextContent('Claude Code');
+    expect(desktopAgent).toHaveTextContent('Claude Desktop');
+    expect(codeAgent.querySelector('[data-agent-logo]')).toHaveAttribute(
+      'data-agent-logo',
+      'claudeCode'
+    );
+    expect(desktopAgent.querySelector('[data-agent-logo]')).toHaveAttribute(
+      'data-agent-logo',
+      'claudeDesktop'
+    );
+    expect(screen.getByText('总尝试').parentElement).toHaveTextContent('总尝试5');
 
     fireEvent.click(screen.getByRole('button', { name: 'Claude Code' }));
 
@@ -1433,6 +1456,7 @@ describe('LogsPage', () => {
     );
     expect(screen.getAllByTestId('route-request-log-row')).toHaveLength(1);
     expect(getRouteLogRowByRequestId('claude-filter')).toBeInTheDocument();
+    expect(findRouteLogRowByRequestId('claude-desktop-filter')).toBeUndefined();
     expect(findRouteLogRowByRequestId('codex-filter')).toBeUndefined();
     expect(findRouteLogRowByRequestId('grok-filter')).toBeUndefined();
     expect(findRouteLogRowByRequestId('removed-filter')).toBeUndefined();
@@ -1445,6 +1469,11 @@ describe('LogsPage', () => {
       .getAllByText('失败')
       .find(element => element.parentElement?.textContent === '失败1');
     expect(failureStat?.parentElement).toHaveTextContent('失败1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Claude Desktop' }));
+    expect(screen.getAllByTestId('route-request-log-row')).toHaveLength(1);
+    expect(getRouteLogRowByRequestId('claude-desktop-filter')).toBeInTheDocument();
+    expect(findRouteLogRowByRequestId('claude-filter')).toBeUndefined();
 
     fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
 
@@ -1467,7 +1496,7 @@ describe('LogsPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '全部' }));
 
-    expect(screen.getAllByTestId('route-request-log-row')).toHaveLength(4);
+    expect(screen.getAllByTestId('route-request-log-row')).toHaveLength(5);
   });
 
   it('shows upstream failure details without repeating the status code', async () => {

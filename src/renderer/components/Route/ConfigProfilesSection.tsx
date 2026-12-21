@@ -22,7 +22,12 @@ import type {
   ConfigFileTargetCatalogEntry,
 } from '../../../shared/types/config-file-profile';
 
-import { BUILTIN_CLI_IDS, BUILTIN_CLI_TYPES } from '../../../shared/types/cli-config';
+import { BUILTIN_CLI_IDS } from '../../../shared/types/cli-config';
+import {
+  CLAUDE_DESKTOP_CONFIG_PROFILE_ID,
+  CONFIG_FILE_BUILTIN_TYPES,
+  isClaudeDesktopConfigProfile,
+} from '../../../shared/types/config-file-profile';
 import { AppButton } from '../AppButton/AppButton';
 import { AppCard } from '../AppCard';
 import { AppModal } from '../AppModal/AppModal';
@@ -179,12 +184,14 @@ export function ConfigProfilesSection() {
   const selectedProfile = profiles.find(profile => profile.id === selectedProfileId) || null;
   const applyProfile = profiles.find(profile => profile.id === applyProfileId) || null;
   const restoreProfile = profiles.find(profile => profile.id === restoreProfileId) || null;
-  const missingBuiltinCount = [...BUILTIN_CLI_TYPES, 'deepseekHarness' as const].filter(
+  const missingBuiltinCount = CONFIG_FILE_BUILTIN_TYPES.filter(
     clientType =>
       !profiles.some(
         profile =>
           profile.builtin?.clientType === clientType ||
-          (clientType !== 'deepseekHarness' && profile.id === BUILTIN_CLI_IDS[clientType])
+          (clientType === 'claudeDesktop'
+            ? profile.id === CLAUDE_DESKTOP_CONFIG_PROFILE_ID
+            : clientType !== 'deepseekHarness' && profile.id === BUILTIN_CLI_IDS[clientType])
       )
   ).length;
 
@@ -557,7 +564,9 @@ export function ConfigProfilesSection() {
                 ? operation === 'dsh-rollback'
                   ? '已恢复 DSH 接入前配置，请重启 DeepSeek Harness'
                   : 'DSH 配置已写入，请重启 DeepSeek Harness；旧会话可在高级操作中迁移'
-                : '配置已应用到本地'
+                : isClaudeDesktopConfigProfile(applyProfile)
+                  ? 'Claude Desktop 配置已写入，请完全退出后重新打开'
+                  : '配置已应用到本地'
       );
     } catch (error) {
       toast.error(errorMessage(error, '写入本地配置失败'));
@@ -913,7 +922,9 @@ export function ConfigProfilesSection() {
             </>
           ) : (
             <>
-              {!selectedProfile || !isDshConfigProfile(selectedProfile) ? (
+              {!selectedProfile ||
+              (!isDshConfigProfile(selectedProfile) &&
+                !isClaudeDesktopConfigProfile(selectedProfile)) ? (
                 <div
                   role="group"
                   aria-label="预览写入模式"
@@ -955,6 +966,8 @@ export function ConfigProfilesSection() {
               <AppButton
                 disabled={
                   !selectedProfile ||
+                  (isClaudeDesktopConfigProfile(selectedProfile) &&
+                    !selectedProfile.target.model) ||
                   (selectedProfile.authMode !== 'official' && !targetEntryFor(selectedProfile))
                 }
                 onClick={() => void saveAndBuildApplyPreview()}

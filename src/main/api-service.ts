@@ -10,6 +10,7 @@
  * 并发安全: fetchWithBrowserFallback 在 sharedPage 被并发任务关闭时
  * 自动检测 Target closed 等异常并重试创建新页面
  * Bot/Cloudflare 回退复用浏览器 Cookie/UA，但 API 请求始终由 Electron 主进程网络栈发起
+ * AnyRouter 完整刷新失败时，可汇总已有 API Key 直连获取的模型
  *
  * 🔄 自引用: 当此文件变更时，更新:
  * - 本文件头注释
@@ -18,7 +19,7 @@
  */
 
 import type { SiteConfig } from './types/token';
-import { BUILTIN_GROUP_IDS, getApiKeyAvailability } from '../shared/types/site';
+import { BUILTIN_GROUP_IDS, getApiKeyAvailability, isAnyRouterSite } from '../shared/types/site';
 import { httpGet } from './utils/http-client';
 import { requestManager, RequestManager } from './utils/request-manager';
 import {
@@ -32,6 +33,7 @@ import { isSameLocalDay } from '../shared/utils/date';
 import Logger from './utils/logger';
 import { unifiedConfigManager } from './unified-config-manager';
 import { captureSiteDailySnapshot } from './overview-service';
+import { fetchApiKeyModels } from './local-api-key-service';
 import { runOnPageQueue } from './utils/page-exec-queue';
 import {
   isModelLog,
@@ -55,6 +57,7 @@ interface DetectionResult {
   url: string;
   status: string;
   models: string[];
+  modelsOnly?: boolean;
   balance?: number;
   todayUsage?: number;
   todayPromptTokens?: number;
@@ -548,7 +551,11 @@ export class ApiService {
     cachedData?: DetectionResult,
     context?: DetectionRequestContext
   ): string[] {
-    if (Array.isArray(cachedData?.models) && cachedData.models.length > 0) {
+    if (
+      !cachedData?.modelsOnly &&
+      Array.isArray(cachedData?.models) &&
+      cachedData.models.length > 0
+    ) {
       return cachedData.models;
     }
 
@@ -561,7 +568,7 @@ export class ApiService {
     let selectedRank = Number.NEGATIVE_INFINITY;
 
     for (const apiKey of apiKeys || []) {
-      const rawValue = this.resolveSub2ApiRepresentativeKeyValue(apiKey);
+      const rawValue = this.resolveCachedApiKeyValue(apiKey);
       if (
         !rawValue ||
         rawValue.includes('*') ||
@@ -978,6 +985,20 @@ export class ApiService {
 
         return result;
       } catch (error: any) {
+        if (isAnyRouterSite(site.name) && !error?.isIpBlocked && !this.isAuthError(error)) {
+          try {
+            const modelsOnly = await this.refreshAnyRouterModels(
+              site,
+              timeout,
+              cachedData,
+              context
+            );
+            if (modelsOnly) return modelsOnly;
+          } catch {
+            Logger.warn('[ApiService] 保存 AnyRouter 模型刷新结果失败');
+          }
+        }
+
         // 失败时保留上次成功的展示数据（cachedData），仅更新 status/error
         const failedResult: DetectionResult = {
           ...(cachedData || {}),
@@ -1034,6 +1055,103 @@ export class ApiService {
     }; // end of run()
 
     return shouldSerialize ? this.runSerializedForSite(site, run) : run();
+  }
+
+  private async refreshAnyRouterModels(
+    site: SiteConfig,
+    timeout: number,
+    cachedData?: DetectionResult,
+    context?: DetectionRequestContext
+  ): Promise<DetectionResult | undefined> {
+    const accountId = context?.accountId;
+    const owner = this.resolveCacheOwner(site.url, accountId);
+    if (accountId && !owner.account) return undefined;
+
+    const getKeys = ({ site: savedSite, account }: typeof owner) =>
+      new Set(
+        [
+          resolveApiKeyForUse(
+            (accountId ? account?.api_key : (savedSite?.api_key ?? site.api_key)) || ''
+          ),
+          ...(account?.local_api_keys || [])
+            .filter(key => getApiKeyAvailability({ enabled: key.status }) !== 'inactive')
+            .map(key => resolveApiKeyForUse(key.key, key.source)),
+          ...((accountId ? account?.cached_data : savedSite?.cached_data)?.api_keys || [])
+            .filter(key => getApiKeyAvailability(key) !== 'inactive')
+            .map(key => this.resolveCachedApiKeyValue(key)),
+        ].filter(Boolean)
+      );
+
+    const keys = [...getKeys(owner)];
+    const deadline = Date.now() + timeout * 1000;
+    const authScheme = owner.account?.routeAuthScheme;
+    const modelLists = new Map<string, string[]>();
+    const concurrency = 3;
+    for (let start = 0; start < keys.length; start += concurrency) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      const batch = keys.slice(start, start + concurrency);
+      const results = await Promise.allSettled(
+        batch.map(key =>
+          fetchApiKeyModels(site.url, key, authScheme, {
+            timeout: Math.min(remaining, 10000),
+            proxyUrl: site.proxy_url,
+          })
+        )
+      );
+      for (const [index, result] of results.entries()) {
+        if (result.status === 'fulfilled') modelLists.set(batch[index], result.value);
+      }
+    }
+    if (modelLists.size === 0) return undefined;
+
+    const latest = this.resolveCacheOwner(site.url, accountId);
+    if (latest.site?.id !== owner.site?.id || latest.account?.routeAuthScheme !== authScheme) {
+      return undefined;
+    }
+    const currentKeys = getKeys(latest);
+    const lists = [...modelLists].filter(([key]) => currentKeys.has(key));
+    if (lists.length === 0) return undefined;
+    const models = [...new Set(lists.flatMap(([, modelList]) => modelList))];
+    const previous = accountId ? latest.account?.cached_data : latest.site?.cached_data;
+    await this.updateDetectionCache(site.url, accountId, existing => ({
+      ...existing,
+      models_only: models,
+      status: '成功',
+      error: undefined,
+    }));
+
+    const promptTokens = previous?.today_prompt_tokens ?? cachedData?.todayPromptTokens;
+    const completionTokens = previous?.today_completion_tokens ?? cachedData?.todayCompletionTokens;
+    Logger.info(`[ApiService] AnyRouter 仅刷新模型成功，共 ${models.length} 个模型`);
+    return {
+      ...cachedData,
+      name: site.name,
+      url: site.url,
+      accountId,
+      status: '成功',
+      models,
+      modelsOnly: true,
+      error: undefined,
+      issues:
+        lists.length < currentKeys.size ? ['部分 API Key 未返回模型，列表可能不完整'] : undefined,
+      balance: previous?.balance ?? cachedData?.balance,
+      todayUsage: previous?.today_usage ?? cachedData?.todayUsage,
+      todayPromptTokens: promptTokens,
+      todayCompletionTokens: completionTokens,
+      todayTotalTokens:
+        promptTokens !== undefined && completionTokens !== undefined
+          ? promptTokens + completionTokens
+          : cachedData?.todayTotalTokens,
+      todayRequests: previous?.today_requests ?? cachedData?.todayRequests,
+      has_checkin: previous?.has_checkin ?? cachedData?.has_checkin ?? false,
+      can_check_in: previous?.can_check_in ?? cachedData?.can_check_in,
+      apiKeys: previous?.api_keys ?? cachedData?.apiKeys,
+      userGroups: previous?.user_groups ?? cachedData?.userGroups,
+      modelPricing: previous?.model_pricing ?? cachedData?.modelPricing,
+      lastRefresh: previous?.last_refresh ?? cachedData?.lastRefresh,
+      checkinStats: mapCachedCheckinStats(previous) ?? cachedData?.checkinStats,
+    };
   }
 
   /**
@@ -2025,7 +2143,7 @@ export class ApiService {
     return BUILTIN_GROUP_IDS.DEFAULT;
   }
 
-  private resolveSub2ApiRepresentativeKeyValue(apiKey: any): string {
+  private resolveCachedApiKeyValue(apiKey: { key?: string; token?: string }): string {
     if (typeof apiKey?.key === 'string') {
       return resolveApiKeyForUse(apiKey.key, 'remote');
     }
@@ -2072,7 +2190,7 @@ export class ApiService {
     const representativeKeys = new Map<string, { value: string; rank: number }>();
 
     for (const apiKey of apiKeys || []) {
-      const rawValue = this.resolveSub2ApiRepresentativeKeyValue(apiKey);
+      const rawValue = this.resolveCachedApiKeyValue(apiKey);
 
       if (
         !rawValue ||
@@ -2661,6 +2779,7 @@ export class ApiService {
         return {
           ...existing,
           models: resolveNextModelsCache(existing?.models, detectionResult.models),
+          models_only: undefined,
           balance: detectionResult.balance,
           today_usage: detectionResult.todayUsage,
           today_prompt_tokens: detectionResult.todayPromptTokens,

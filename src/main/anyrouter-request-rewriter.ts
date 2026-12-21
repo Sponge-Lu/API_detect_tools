@@ -16,6 +16,7 @@
 import { randomUUID } from 'crypto';
 import Logger from './utils/logger';
 import type { RouteCliType } from '../shared/types/route-proxy';
+import { getRequestPathname, mergeRequestUrlQuery } from './route-proxy-shared';
 
 const log = Logger.scope('AnyRouterRewriter');
 type JsonRecord = Record<string, any>;
@@ -207,10 +208,13 @@ function buildTransparentRewriteResult(
   requestUrl: string | undefined,
   cliType: RouteCliType
 ): AnyRouterRewriteResult {
+  const upstreamPath = requestUrl
+    ? mergeRequestUrlQuery(getRequestPathname(requestUrl), requestUrl)
+    : getDefaultUpstreamPath(cliType);
   return {
     body,
     headers: {},
-    upstreamPath: requestUrl || getDefaultUpstreamPath(cliType),
+    upstreamPath,
     upstreamCliType: cliType,
     responseAdapter: { type: 'transparent' },
     urlSuffix: '',
@@ -377,7 +381,7 @@ export function rewriteForAnyRouter(
   return {
     body: Buffer.from(JSON.stringify(rewritten), 'utf-8'),
     headers,
-    upstreamPath: '/v1/messages?beta=true',
+    upstreamPath: mergeRequestUrlQuery('/v1/messages?beta=true', requestUrl),
     upstreamCliType: 'claudeCode',
     responseAdapter,
     urlSuffix: '?beta=true',

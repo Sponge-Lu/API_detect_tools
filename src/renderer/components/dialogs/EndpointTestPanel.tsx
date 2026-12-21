@@ -1,6 +1,7 @@
 import { CheckCircle2, ChevronDown, Clock3, FlaskConical, Play, Save, XCircle } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
+  ENDPOINT_TEST_OPENAI_OUTPUT_TOKEN_LIMIT,
   ENDPOINT_TEST_PROTOCOLS,
   type EndpointTestProtocol,
   type EndpointTestSelectionState,
@@ -117,13 +118,13 @@ function createDefaultCurlTemplate(protocol: EndpointTestProtocol, baseUrl?: str
         ? {
             model: '{{MODEL}}',
             input: DEFAULT_TEST_PROMPT,
-            max_output_tokens: 32,
+            max_output_tokens: ENDPOINT_TEST_OPENAI_OUTPUT_TOKEN_LIMIT,
             stream: false,
             store: false,
           }
         : {
             model: '{{MODEL}}',
-            max_tokens: 32,
+            max_tokens: ENDPOINT_TEST_OPENAI_OUTPUT_TOKEN_LIMIT,
             stream: false,
             messages: [{ role: 'user', content: DEFAULT_TEST_PROMPT }],
           };

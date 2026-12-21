@@ -1,4 +1,6 @@
 import { saveAppConfig } from '../../services/config-commands';
+import { currentDataEpoch } from '../../services/data-generation';
+import type { SiteMetaUpdates } from '../../../shared/types/config-commands';
 import {
   AccountInfo,
   makeCardKey,
@@ -161,8 +163,13 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
   const [showSiteSettings, setShowSiteSettings] = useState(false);
   const [savingSiteSettings, setSavingSiteSettings] = useState(false);
 
-  // 多账户: 按站点 ID 预加载的账户列表
-  const [accountsBySite, setAccountsBySite] = useState<Record<string, AccountInfo[]>>({});
+  const accountsBySite = useMemo(() => {
+    const groups: Record<string, AccountInfo[]> = Object.create(null);
+    for (const account of config?.accounts ?? []) {
+      (groups[account.site_id] ??= []).push(account);
+    }
+    return groups;
+  }, [config?.accounts]);
   const [, setRefreshingTokenKey] = useState<string | null>(null);
   const dateStr = useDateString();
 
@@ -180,69 +187,25 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
   const effectiveSortField = normalizeSiteSortField(sortField);
 
   // 排序设置变化时保存到 config
-  const sortSaveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const configRef = useRef(config);
-  configRef.current = config;
-
   useEffect(() => {
-    if (!configRef.current) return;
-    if (sortSaveTimeoutRef.current) {
-      clearTimeout(sortSaveTimeoutRef.current);
-    }
-    sortSaveTimeoutRef.current = setTimeout(async () => {
-      const currentConfig = configRef.current;
+    const timer = setTimeout(async () => {
+      const currentConfig = useConfigStore.getState().config;
       if (!currentConfig) return;
       const currentSort = currentConfig.settings?.sort;
+      if (!currentSort && !effectiveSortField) return;
       const newSort = { field: effectiveSortField, order: sortOrder };
       if (currentSort?.field !== newSort.field || currentSort?.order !== newSort.order) {
         const newSettings = { ...currentConfig.settings, sort: newSort };
         try {
-          await saveAppConfig({ ...currentConfig, settings: newSettings });
-          setConfig({ ...currentConfig, settings: newSettings });
+          const saved = await saveAppConfig({ ...currentConfig, settings: newSettings });
+          if (useConfigStore.getState().config === currentConfig) setConfig(saved);
         } catch (error) {
           Logger.error('保存排序设置失败:', error);
         }
       }
     }, 500);
-    return () => {
-      if (sortSaveTimeoutRef.current) {
-        clearTimeout(sortSaveTimeoutRef.current);
-      }
-    };
+    return () => clearTimeout(timer);
   }, [effectiveSortField, sortOrder, setConfig]);
-
-  // 多账户: 预加载所有站点的账户列表
-  const loadAllAccounts = useCallback(
-    async (overrideSites?: SiteConfig[]) => {
-      const sites = overrideSites || config?.sites;
-      if (!sites) return {};
-      const sitesWithId = sites.filter(s => s.id);
-      if (sitesWithId.length === 0) return {};
-
-      const newAccountsBySite: Record<string, AccountInfo[]> = {};
-
-      await Promise.all(
-        sitesWithId.map(async site => {
-          try {
-            const listRes = await window.electronAPI.accounts?.list(site.id!);
-            if (listRes?.success && listRes.data) {
-              newAccountsBySite[site.id!] = listRes.data;
-            }
-          } catch {
-            // ignore per-site errors
-          }
-        })
-      );
-
-      setAccountsBySite(newAccountsBySite);
-      return newAccountsBySite;
-    },
-    [config?.sites]
-  );
-
-  useEffect(() => {
-    loadAllAccounts();
-  }, [loadAllAccounts]);
 
   useEffect(() => {
     void loadCustomCliConfigs();
@@ -340,8 +303,7 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
     async (newConfig: Config) => {
       try {
         setSaving(true);
-        await saveAppConfig(newConfig);
-        setConfig(newConfig);
+        setConfig(await saveAppConfig(newConfig));
       } catch (error) {
         Logger.error('保存配置失败:', error);
         toast.error('保存配置失败: ' + error);
@@ -546,7 +508,6 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
 
       const refreshedConfig = await window.electronAPI.loadConfig();
       setConfig(refreshedConfig);
-      await loadAllAccounts(refreshedConfig?.sites);
 
       const refreshedSite =
         refreshedConfig?.sites?.find((item: SiteConfig) => item.id === createdSiteId) ||
@@ -569,7 +530,7 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
         }
       }, 300);
     },
-    [buildSitePayloadForCreate, detectSingle, loadAllAccounts, setConfig]
+    [buildSitePayloadForCreate, detectSingle, setConfig]
   );
 
   const deleteAccount = useCallback(
@@ -587,7 +548,6 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
         if (!result?.success) throw new Error(result?.error || '删除账户失败');
         const cfg = await window.electronAPI.loadConfig();
         setConfig(cfg);
-        await loadAllAccounts(cfg?.sites);
         toast.success('账户已删除');
         return true;
       } catch (err: any) {
@@ -596,7 +556,7 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
         return false;
       }
     },
-    [loadAllAccounts, setConfig, showDialog]
+    [setConfig, showDialog]
   );
 
   const handleSavePanelAccount = useCallback(
@@ -625,15 +585,14 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
 
         const refreshedConfig = await window.electronAPI.loadConfig();
         setConfig(refreshedConfig);
-        const refreshedAccountsBySite = await loadAllAccounts(refreshedConfig?.sites);
 
         setSelectedItem(prev => {
           if (prev?.type !== 'managed' || !prev.account || prev.account.id !== accountId) {
             return prev;
           }
-          const latestAccount = prev.site.id
-            ? refreshedAccountsBySite[prev.site.id]?.find(account => account.id === accountId)
-            : null;
+          const latestAccount = refreshedConfig.accounts?.find(
+            account => account.site_id === prev.site.id && account.id === accountId
+          );
           return {
             ...prev,
             account: latestAccount ?? {
@@ -650,7 +609,7 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
         throw err;
       }
     },
-    [loadAllAccounts, setConfig]
+    [setConfig]
   );
 
   const handleLoadPanelBrowserProfiles = useCallback(
@@ -678,13 +637,12 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
 
         const refreshedConfig = await window.electronAPI.loadConfig();
         setConfig(refreshedConfig);
-        const refreshedAccountsBySite = await loadAllAccounts(refreshedConfig?.sites);
         setSelectedItem(prev => {
           if (prev?.type !== 'managed' || prev.account?.id !== accountId) {
             return prev;
           }
-          const latestAccount = refreshedAccountsBySite[siteId]?.find(
-            account => account.id === accountId
+          const latestAccount = refreshedConfig.accounts?.find(
+            account => account.site_id === siteId && account.id === accountId
           );
           return latestAccount ? { ...prev, account: latestAccount } : prev;
         });
@@ -696,42 +654,41 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
         throw err;
       }
     },
-    [loadAllAccounts, setConfig]
+    [setConfig]
   );
 
   const handleSavePanelSiteMeta = useCallback(
-    async (
-      siteId: string,
-      updates: Partial<
-        Pick<
-          SiteConfig,
-          'name' | 'url' | 'site_type' | 'group' | 'extra_links' | 'force_enable_checkin'
-        >
-      >
-    ) => {
-      if (!config) return;
-      const updatedSites = config.sites.map(site =>
-        site.id === siteId
-          ? {
-              ...site,
-              ...updates,
-              group: updates.group ?? site.group ?? defaultGroupId,
-            }
-          : site
+    async (siteId: string, fields: SiteMetaUpdates) => {
+      if (
+        selectedItem?.type !== 'managed' ||
+        selectedItem.site.id !== siteId ||
+        !selectedItem.storageVersion
+      ) {
+        throw new Error('站点配置尚未加载，请重新打开站点详情');
+      }
+      const { site, storageVersion } = selectedItem;
+      const previous = Object.fromEntries(
+        (Object.keys(fields) as (keyof SiteMetaUpdates)[]).map(key => [key, site[key]])
       );
-      const nextConfig = { ...config, sites: updatedSites };
-      await saveConfig(nextConfig);
+      const epoch = currentDataEpoch();
+      const saved = await window.electronAPI.saveSiteMetadata(storageVersion, {
+        id: siteId,
+        fields,
+        previous,
+      });
+      if (epoch !== currentDataEpoch()) throw new Error('应用数据已恢复，请重新打开站点详情');
+      setConfig(saved);
 
+      const latestSite = saved.sites.find(item => item.id === siteId);
       setSelectedItem(prev => {
-        if (prev?.type !== 'managed' || prev.site.id !== siteId) {
+        if (prev?.type !== 'managed' || prev.site.id !== siteId || !latestSite) {
           return prev;
         }
-        const latestSite = updatedSites.find(site => site.id === siteId) ?? prev.site;
-        return { ...prev, site: latestSite };
+        return { ...prev, site: latestSite, storageVersion: saved.storageVersion };
       });
       toast.success('站点信息已保存');
     },
-    [config, defaultGroupId, saveConfig]
+    [selectedItem, setConfig]
   );
 
   const handleRefreshPanelAccountInfo = useCallback(
@@ -744,7 +701,6 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
 
         const refreshedConfig = await window.electronAPI.loadConfig();
         setConfig(refreshedConfig);
-        const refreshedAccountsBySite = await loadAllAccounts(refreshedConfig?.sites);
 
         setSelectedItem(prev => {
           if (prev?.type !== 'managed' || prev.account?.id !== accountId) {
@@ -753,9 +709,9 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
 
           const latestSite =
             refreshedConfig?.sites?.find(candidate => candidate.id === prev.site.id) ?? prev.site;
-          const latestAccount = latestSite.id
-            ? refreshedAccountsBySite[latestSite.id]?.find(account => account.id === accountId)
-            : null;
+          const latestAccount = refreshedConfig.accounts?.find(
+            account => account.site_id === latestSite.id && account.id === accountId
+          );
 
           return {
             ...prev,
@@ -771,7 +727,7 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
         throw error;
       }
     },
-    [loadAllAccounts, setConfig]
+    [setConfig]
   );
 
   const handleOpenDetectionSettings = useCallback(() => {
@@ -791,8 +747,7 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
             ...currentConfig,
             settings: { ...currentConfig.settings, ...siteRefreshSettings },
           };
-          await saveAppConfig(nextConfig);
-          setConfig(nextConfig);
+          setConfig(await saveAppConfig(nextConfig));
         }
         setShowSiteSettings(false);
         toast.success('站点设置已保存');
@@ -937,7 +892,7 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
     const searchTerm = globalModelSearch.toLowerCase();
     let models = siteResult?.models || [];
     const pricing = modelPricing[storeKey] || modelPricing[site.name];
-    if (pricing?.data && typeof pricing.data === 'object') {
+    if (!siteResult?.modelsOnly && pricing?.data && typeof pricing.data === 'object') {
       const pricingModels = Object.keys(pricing.data);
       if (pricingModels.length > models.length) {
         models = pricingModels;
@@ -968,7 +923,9 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
       const storeKey = makeCardKey(site.name, siteResult?.accountId);
       const pricing = modelPricing[storeKey] || modelPricing[site.name];
       const pricingModelCount = pricing?.data ? Object.keys(pricing.data).length : 0;
-      const modelCount = Math.max(apiModelCount, pricingModelCount);
+      const modelCount = siteResult?.modelsOnly
+        ? apiModelCount
+        : Math.max(apiModelCount, pricingModelCount);
 
       const lastSyncTime = siteResult?.lastRefresh || 0;
 
@@ -1168,7 +1125,6 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
 
       const cfg = await window.electronAPI.loadConfig();
       setConfig(cfg);
-      await loadAllAccounts(cfg?.sites);
       await loadCustomCliConfigs();
 
       if (directRefresh.success > 0 || directRefresh.failed > 0) {
@@ -1192,7 +1148,6 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
     accountsBySite,
     config,
     detectAllSites,
-    loadAllAccounts,
     loadCustomCliConfigs,
     refreshAllDirectConfigModels,
     setConfig,
@@ -1205,14 +1160,13 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
       await handleCheckInAllRef.current();
       const cfg = await window.electronAPI.loadConfig();
       setConfig(cfg);
-      await loadAllAccounts(cfg?.sites);
     } catch (error: any) {
       Logger.error('签到失败:', error);
       toast.error(`签到失败：${error.message}`);
     } finally {
       setIsCheckingInAll(false);
     }
-  }, [loadAllAccounts, setConfig]);
+  }, [setConfig]);
 
   // 处理行点击事件 - 打开侧滑面板
   const handleRowClick = useCallback((cardItem: FlattenedCardItem) => {
@@ -1229,6 +1183,7 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
       type: 'managed',
       site: cardItem.site,
       account: cardItem.account,
+      storageVersion: useConfigStore.getState().config?.storageVersion,
     });
     setPanelOpen(true);
   }, []);
@@ -1335,24 +1290,6 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
             anyRouterConfig: nextAnyRouterConfig,
           },
         };
-      });
-
-      setAccountsBySite(prev => {
-        const nextEntries = Object.entries(prev).map(([siteId, siteAccounts]) => [
-          siteId,
-          siteAccounts.map(account =>
-            account.id === accountId
-              ? {
-                  ...account,
-                  anyRouterConfig: {
-                    ...(account.anyRouterConfig || {}),
-                    userHash,
-                  },
-                }
-              : account
-          ),
-        ]);
-        return Object.fromEntries(nextEntries) as Record<string, AccountInfo[]>;
       });
 
       const latestConfig = useConfigStore.getState().config;
@@ -1548,7 +1485,6 @@ export function useSitesController({ setPageHeaderActions }: SitesPageProps) {
     editingSite,
     storeUpdateSite,
     setConfig,
-    loadAllAccounts,
     createSiteWithDefaultAccount,
     setShowSiteEditor,
     setEditingAccount,

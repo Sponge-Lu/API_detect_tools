@@ -1,4 +1,5 @@
 import {
+  ENDPOINT_TEST_OPENAI_OUTPUT_TOKEN_LIMIT,
   ENDPOINT_TEST_PROTOCOLS,
   type EndpointTestApiKeyOption,
   type EndpointTestProtocol,
@@ -11,6 +12,7 @@ import {
 } from '../shared/types/endpoint-test';
 import {
   BUILTIN_GROUP_IDS,
+  getCachedDetectionModels,
   isAnyRouterSite,
   isApiKeyActive,
   type ApiKeyInfo,
@@ -38,6 +40,7 @@ const TEST_PROMPT = '1.2和1.19哪个更大？';
 const API_KEY_PLACEHOLDER = '{{API_KEY}}';
 const MODEL_PLACEHOLDER = '{{MODEL}}';
 const BASE_URL_PLACEHOLDER = '{{BASE_URL}}';
+const LEGACY_OPENAI_OUTPUT_TOKEN_LIMIT = 32;
 const MAX_CURL_LENGTH = 65536;
 const MAX_CURL_HEADERS = 100;
 const MAX_CURL_BODY_LENGTH = 262144;
@@ -247,11 +250,17 @@ function buildRequestBody(protocol: EndpointTestProtocol, model: string): Record
     };
   }
   if (protocol === 'openai-responses') {
-    return { model, input: TEST_PROMPT, max_output_tokens: 32, stream: false, store: false };
+    return {
+      model,
+      input: TEST_PROMPT,
+      max_output_tokens: ENDPOINT_TEST_OPENAI_OUTPUT_TOKEN_LIMIT,
+      stream: false,
+      store: false,
+    };
   }
   return {
     model,
-    max_tokens: 32,
+    max_tokens: ENDPOINT_TEST_OPENAI_OUTPUT_TOKEN_LIMIT,
     stream: false,
     messages: [{ role: 'user', content: TEST_PROMPT }],
   };
@@ -594,7 +603,13 @@ function buildRequestFromCurl(
   }
   body.model = model;
   if (protocol === 'anthropic-messages') body.max_tokens = 1024;
-  if (protocol === 'openai-responses') body.store = false;
+  if (protocol === 'openai-responses') {
+    body.store = false;
+    normalizeLegacyOpenAiOutputTokenLimit(body, protocol);
+  }
+  if (protocol === 'openai-chat-completions') {
+    normalizeLegacyOpenAiOutputTokenLimit(body, protocol);
+  }
 
   const headers = Object.fromEntries(
     Object.entries(request.headers).map(([name, value]) => [
@@ -620,6 +635,24 @@ function buildRequestFromCurl(
   return { ...request, url: requestUrl.toString(), headers, body: JSON.stringify(body) };
 }
 
+function normalizeLegacyOpenAiOutputTokenLimit(
+  body: Record<string, unknown>,
+  protocol: EndpointTestProtocol
+): void {
+  if (
+    protocol === 'openai-responses' &&
+    body.max_output_tokens === LEGACY_OPENAI_OUTPUT_TOKEN_LIMIT
+  ) {
+    body.max_output_tokens = ENDPOINT_TEST_OPENAI_OUTPUT_TOKEN_LIMIT;
+  }
+  if (
+    protocol === 'openai-chat-completions' &&
+    body.max_tokens === LEGACY_OPENAI_OUTPUT_TOKEN_LIMIT
+  ) {
+    body.max_tokens = ENDPOINT_TEST_OPENAI_OUTPUT_TOKEN_LIMIT;
+  }
+}
+
 function canonicalizeCurl(
   curl: string,
   protocol: EndpointTestProtocol,
@@ -637,6 +670,84 @@ function canonicalizeCurl(
   request.body = JSON.stringify(JSON.parse(request.body), null, 2);
   request.url = replaceUrlWithBasePlaceholder(request.url, baseUrl);
   return serializeCurl(request);
+}
+
+function hasLegacyOpenAiOutputTokenLimit(
+  curl: string,
+  protocol: EndpointTestProtocol,
+  baseUrl: string
+): boolean {
+  if (!['openai-responses', 'openai-chat-completions'].includes(protocol)) return false;
+
+  try {
+    const request = parseCurl(expandCurlBaseUrl(curl, baseUrl));
+    const body = JSON.parse(request.body) as unknown;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
+    const field = protocol === 'openai-responses' ? 'max_output_tokens' : 'max_tokens';
+    return (body as Record<string, unknown>)[field] === LEGACY_OPENAI_OUTPUT_TOKEN_LIMIT;
+  } catch {
+    return false;
+  }
+}
+
+function normalizeStoredCurlTemplate(
+  curl: string,
+  protocol: EndpointTestProtocol,
+  baseUrl: string,
+  authScheme: EndpointAuthScheme
+): string {
+  if (!hasLegacyOpenAiOutputTokenLimit(curl, protocol, baseUrl)) return curl;
+  try {
+    return canonicalizeCurl(curl, protocol, baseUrl, authScheme);
+  } catch {
+    return curl;
+  }
+}
+
+interface NormalizedEndpointTestTargets {
+  targets: Record<string, EndpointTestTargetState>;
+  state?: EndpointTestTargetState;
+  changed: boolean;
+}
+
+function normalizeStoredCurlTemplates(
+  targets: Record<string, EndpointTestTargetState>,
+  target: ResolvedEndpointTestTarget
+): NormalizedEndpointTestTargets {
+  const currentTarget = targets[target.targetKey];
+  if (!currentTarget) return { targets, changed: false };
+
+  let changed = false;
+  const protocols = { ...currentTarget.protocols };
+  for (const protocol of ENDPOINT_TEST_PROTOCOLS) {
+    const selection = currentTarget.protocols[protocol];
+    if (!selection?.curl?.trim()) continue;
+    const curl = selection.curl;
+
+    const normalized = normalizeStoredCurlTemplate(
+      curl,
+      protocol,
+      target.baseUrl,
+      resolveEndpointAuthScheme(protocol, target.authScheme)
+    );
+    if (normalized === curl) continue;
+
+    protocols[protocol] = { ...selection, curl: normalized };
+    changed = true;
+  }
+
+  if (!changed) return { targets, state: currentTarget, changed: false };
+
+  const state: EndpointTestTargetState = {
+    ...currentTarget,
+    protocols,
+    updatedAt: Date.now(),
+  };
+  return {
+    targets: { ...targets, [target.targetKey]: state },
+    state,
+    changed: true,
+  };
 }
 
 async function resolveTarget(target: EndpointTestTarget): Promise<ResolvedEndpointTestTarget> {
@@ -702,7 +813,9 @@ async function resolveTarget(target: EndpointTestTarget): Promise<ResolvedEndpoi
 
   const modelPricing = account.cached_data?.model_pricing || site.cached_data?.model_pricing;
   const models = collectManagedModels(
-    account.cached_data?.models || site.cached_data?.models || [],
+    account.cached_data?.models_only ??
+      account.cached_data?.models ??
+      getCachedDetectionModels(site.cached_data),
     modelPricing
   );
   const apiKeys = (account.cached_data?.api_keys || []).filter(isApiKeyActive).map(info => {
@@ -781,8 +894,10 @@ async function persistSelection(
   input: EndpointTestSelectionInput,
   latest?: EndpointTestResult
 ): Promise<EndpointTestSelectionState> {
-  const endpointTests = await getEndpointTests();
-  const currentTarget = endpointTests[target.targetKey];
+  const storedTargets = await getEndpointTests();
+  const normalized = normalizeStoredCurlTemplates(storedTargets, target);
+  const endpointTests = normalized.targets;
+  const currentTarget = normalized.state;
   const persistedCurl =
     input.curl ??
     (normalizeText(currentTarget?.protocols[input.protocol]?.curl)
@@ -831,7 +946,9 @@ export async function getEndpointTestState(
   targetInput: EndpointTestTarget
 ): Promise<EndpointTestStateView> {
   const target = await resolveTarget(targetInput);
-  const stored = (await getEndpointTests())[target.targetKey];
+  const normalized = normalizeStoredCurlTemplates(await getEndpointTests(), target);
+  if (normalized.changed) await endpointTestStateService.saveTargets(normalized.targets);
+  const stored = normalized.state;
   const protocols = Object.fromEntries(
     ENDPOINT_TEST_PROTOCOLS.map(protocol => [
       protocol,

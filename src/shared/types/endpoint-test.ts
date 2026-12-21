@@ -6,6 +6,8 @@ export const ENDPOINT_TEST_PROTOCOLS = [
   'openai-chat-completions',
 ] as const;
 
+export const ENDPOINT_TEST_OPENAI_OUTPUT_TOKEN_LIMIT = 256;
+
 export type EndpointTestProtocol = (typeof ENDPOINT_TEST_PROTOCOLS)[number];
 
 export type EndpointTestTarget =

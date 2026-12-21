@@ -282,6 +282,7 @@ function appendRouteRequestLog(params: {
   agentId?: string;
   agentName?: string;
   routeInstanceId?: string;
+  sourceEndpoint?: string;
   targetProtocol?: RouteRequestLogItem['targetProtocol'];
   targetEndpoint?: RouteRequestLogItem['targetEndpoint'];
   requestedModel?: string | null;
@@ -332,6 +333,7 @@ function appendRouteRequestLog(params: {
     agentId: params.agentId,
     agentName: params.agentName,
     routeInstanceId: params.routeInstanceId,
+    sourceEndpoint: params.sourceEndpoint,
     targetProtocol: params.targetProtocol,
     targetEndpoint: params.targetEndpoint,
     requestedModel: params.requestedModel,
@@ -467,6 +469,7 @@ export function recordRouteRequest(params: {
   agentId?: string;
   agentName?: string;
   routeInstanceId?: string;
+  sourceEndpoint?: string;
   targetProtocol?: RouteRequestLogItem['targetProtocol'];
   targetEndpoint?: RouteRequestLogItem['targetEndpoint'];
   requestedModel?: string | null;
@@ -532,6 +535,7 @@ export function recordRouteRequest(params: {
     agentId: params.agentId,
     agentName: params.agentName,
     routeInstanceId: params.routeInstanceId,
+    sourceEndpoint: params.sourceEndpoint,
     targetProtocol: params.targetProtocol,
     targetEndpoint: params.targetEndpoint,
     requestedModel: params.requestedModel,
@@ -654,29 +658,31 @@ export function recordRouteRequest(params: {
   scheduleFlush();
 }
 
-/** 查询指定窗口的原始桶 */
-export function getAnalyticsBuckets(params: RouteAnalyticsWindowQuery): RouteAnalyticsBucket[] {
-  const routing = unifiedConfigManager.getRoutingConfig();
-  const cutoff = Date.now() - windowToMs(params.window);
+export function getAnalyticsBucketsInRange(start: number, end: number): RouteAnalyticsBucket[] {
   const mergedBuckets = new Map<string, RouteAnalyticsBucket>();
-
   const storage = getApplicationStorage();
   const persisted = storage
-    ? (storage.documents.analyticsBuckets(
-        cutoff,
-        Number.MAX_SAFE_INTEGER
-      ) as RouteAnalyticsBucket[])
-    : Object.values(routing.analytics.buckets);
+    ? (storage.documents.analyticsBuckets(start, end) as RouteAnalyticsBucket[])
+    : Object.values(unifiedConfigManager.getRoutingConfig().analytics.buckets);
   for (const bucket of persisted) {
-    mergedBuckets.set(bucket.bucketKey, bucket);
+    if (bucket.bucketStart >= start && bucket.bucketStart < end) {
+      mergedBuckets.set(bucket.bucketKey, bucket);
+    }
   }
 
+  // Pending buckets already include the persisted counts for the same key.
   for (const [bucketKey, bucket] of pendingBuckets.entries()) {
-    mergedBuckets.set(bucketKey, bucket);
+    if (bucket.bucketStart >= start && bucket.bucketStart < end) {
+      mergedBuckets.set(bucketKey, bucket);
+    }
   }
+  return [...mergedBuckets.values()];
+}
 
-  return [...mergedBuckets.values()].filter(b => {
-    if (b.bucketStart < cutoff) return false;
+/** 查询指定窗口的原始桶 */
+export function getAnalyticsBuckets(params: RouteAnalyticsWindowQuery): RouteAnalyticsBucket[] {
+  const cutoff = Date.now() - windowToMs(params.window);
+  return getAnalyticsBucketsInRange(cutoff, Number.MAX_SAFE_INTEGER).filter(b => {
     if (params.cliType && b.cliType !== params.cliType) return false;
     if (params.routeRuleId && b.routeRuleId !== params.routeRuleId) return false;
     if (params.canonicalModel && b.canonicalModel !== params.canonicalModel) return false;

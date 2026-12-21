@@ -287,14 +287,11 @@ export function RouteSessionSection({ mini = false }: { mini?: boolean } = {}) {
   const modelOptions = useMemo(
     () =>
       Array.from(
-        new Set([
-          ...Object.values(config?.modelRegistry.entries || {}).map(entry => entry.canonicalName),
-          ...instances.map(instance => instance.modelId),
-          ...Object.values(clientRouting || {}).map(value => value.modelId || ''),
-          ...(config?.globalModelRoutes || []).map(route => route.modelId),
-        ])
+        new Set(
+          Object.values(config?.modelRegistry.entries || {}).map(entry => entry.canonicalName)
+        )
       ).filter(Boolean),
-    [config?.modelRegistry.entries, config?.globalModelRoutes, instances, clientRouting]
+    [config?.modelRegistry.entries]
   );
 
   const loadInstances = useCallback(async () => {
@@ -751,6 +748,11 @@ function GlobalModelRouteCard({
             disabled={disabled}
             onChange={event => void onUpdate({ modelId: event.target.value })}
           >
+            {!modelOptions.includes(route.modelId) && (
+              <option value={route.modelId} disabled hidden>
+                原模型已不可用，请重新选择
+              </option>
+            )}
             {modelOptions.map(model => (
               <option key={model} value={model}>
                 {model}
@@ -820,7 +822,7 @@ function GlobalModelRouteDialog({
               saving ||
               !draft.name.trim() ||
               !draft.requestModel.trim() ||
-              !draft.modelId ||
+              !modelOptions.includes(draft.modelId) ||
               !draft.reasoningEffort.trim()
             }
             onClick={() => void submit()}
@@ -865,6 +867,11 @@ function GlobalModelRouteDialog({
             onChange={event => setDraft(current => ({ ...current, modelId: event.target.value }))}
           >
             <option value="">选择模型</option>
+            {draft.modelId && !modelOptions.includes(draft.modelId) && (
+              <option value={draft.modelId} disabled hidden>
+                原模型已不可用，请重新选择
+              </option>
+            )}
             {modelOptions.map(model => (
               <option key={model} value={model}>
                 {model}
@@ -941,6 +948,11 @@ function ClientRouteCard({
             onChange={event => void onUpdate({ modelId: event.target.value || null })}
           >
             <option value="">跟随请求</option>
+            {settings.modelId && !modelOptions.includes(settings.modelId) && (
+              <option value={settings.modelId} disabled hidden>
+                原模型已不可用，请重新选择
+              </option>
+            )}
             {modelOptions.map(model => (
               <option key={model} value={model}>
                 {model}
@@ -1134,6 +1146,11 @@ function SessionCard({
     >
       {/* armed 卡片模型留空时以下拉占位项提示待选择 */}
       {instance.modelId ? null : <option value="">选择模型</option>}
+      {instance.modelId && !modelOptions.includes(instance.modelId) && (
+        <option value={instance.modelId} disabled hidden>
+          原模型已不可用，请重新选择
+        </option>
+      )}
       {modelOptions.map(model => (
         <option key={model} value={model}>
           {model}

@@ -9,6 +9,12 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  getCachedDetectionModels,
+  mergeDetectionCacheData,
+  splitDetectionCacheData,
+  type DetectionCacheData,
+} from '../shared/types/site';
 
 interface LoadOptions {
   httpGetResult?: any;
@@ -44,13 +50,17 @@ async function loadApiService(options: LoadOptions = {}) {
   vi.doMock('../main/utils/logger', () => ({
     default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   }));
-  vi.doMock('../main/unified-config-manager', () => ({
-    unifiedConfigManager: {
-      getSiteByUrl: vi.fn(),
-      getSiteById: vi.fn(),
-      getAccountById: vi.fn(),
-    },
-  }));
+  const manager = {
+    getSiteByUrl: vi.fn(),
+    getSiteById: vi.fn(),
+    getAccountById: vi.fn(),
+    updateSite: vi.fn(async () => true),
+    updateAccountCachedData:
+      vi.fn<
+        (id: string, update: (cache?: DetectionCacheData) => DetectionCacheData) => Promise<boolean>
+      >(),
+  };
+  vi.doMock('../main/unified-config-manager', () => ({ unifiedConfigManager: manager }));
   vi.doMock('../main/overview-service', () => ({
     captureSiteDailySnapshot: vi.fn(async () => undefined),
   }));
@@ -58,7 +68,7 @@ async function loadApiService(options: LoadOptions = {}) {
     detectSiteType: vi.fn(async () => ({ siteType: 'newapi', detectionMethod: 'fallback' })),
   }));
 
-  return { ...(await import('../main/api-service')), httpGet, httpPost };
+  return { ...(await import('../main/api-service')), httpGet, httpPost, manager };
 }
 
 afterEach(() => {
@@ -67,6 +77,140 @@ afterEach(() => {
 });
 
 describe('ApiService browser-session fallback', () => {
+  it.each(['success', 'multiple-keys', 'partial', 'failed-key', 'no-key', 'auth-error'] as const)(
+    'handles AnyRouter model-only refresh: %s',
+    async scenario => {
+      const { ApiService, httpGet, manager } = await loadApiService();
+      const site = {
+        id: 'anyrouter',
+        name: 'AnyRouter',
+        url: 'https://anyrouter.example',
+        site_type: 'newapi' as const,
+        api_key: '',
+        enabled: true,
+        user_id: '7',
+        system_token: 'session-token',
+        proxy_url: 'http://127.0.0.1:1234',
+      };
+      const hasRemoteKeys = scenario === 'multiple-keys' || scenario === 'partial';
+      const previous: DetectionCacheData = {
+        models: ['shared-model'],
+        balance: 123,
+        today_usage: 2,
+        today_requests: 6,
+        has_checkin: true,
+        can_check_in: false,
+        last_refresh: 12345,
+        ...(hasRemoteKeys
+          ? {
+              api_keys: [
+                { key: 'remote-model-key', status: 'active' },
+                { key: 'disabled-key', status: 'expired' },
+              ],
+            }
+          : {}),
+      };
+      let stored: DetectionCacheData = previous;
+      const localKey = scenario === 'no-key' ? 'masked****key' : 'local-model-key';
+      manager.getSiteByUrl.mockReturnValue({ ...site, api_key: 'different-account-key' });
+      manager.getAccountById.mockImplementation(() => ({
+        id: 'account-a',
+        site_id: site.id,
+        access_token: site.system_token,
+        user_id: site.user_id,
+        routeAuthScheme: 'x-api-key',
+        cached_data: stored,
+        local_api_keys: [{ id: 'key-a', key: localKey, source: 'local' }],
+      }));
+      manager.updateAccountCachedData.mockImplementation(async (_id, update) => {
+        stored = update(stored);
+        return true;
+      });
+
+      httpGet.mockResolvedValueOnce(
+        scenario === 'auth-error'
+          ? { status: 401, data: { success: false, message: 'Unauthorized' } }
+          : { status: 200, data: '<!doctype html><html><title>Just a moment...</title></html>' }
+      );
+      httpGet.mockResolvedValueOnce(
+        scenario === 'failed-key'
+          ? { status: 403, data: { error: 'Forbidden' } }
+          : { status: 200, data: { data: [{ id: 'key-model' }] } }
+      );
+      if (hasRemoteKeys) {
+        httpGet.mockResolvedValueOnce(
+          scenario === 'partial'
+            ? { status: 403, data: { error: 'Forbidden' } }
+            : { status: 200, data: { data: [{ id: 'key-model' }, { id: 'extra-model' }] } }
+        );
+      }
+      const portError = '端口 28541 在 30000ms 内未就绪';
+      const chromeManager = { createPage: vi.fn().mockRejectedValue(new Error(portError)) };
+      const result = await new ApiService({ chromeManager }).detectSite(
+        site,
+        15,
+        true,
+        undefined,
+        false,
+        { accountId: 'account-a' }
+      );
+
+      if (scenario === 'no-key' || scenario === 'auth-error') {
+        expect(httpGet).toHaveBeenCalledTimes(1);
+      } else {
+        expect(httpGet).toHaveBeenCalledTimes(hasRemoteKeys ? 3 : 2);
+        expect(httpGet).toHaveBeenNthCalledWith(
+          2,
+          `${site.url}/v1/models`,
+          expect.objectContaining({
+            headers: { 'x-api-key': localKey, 'Content-Type': 'application/json' },
+            proxyUrl: site.proxy_url,
+          })
+        );
+        if (hasRemoteKeys) {
+          expect(httpGet).toHaveBeenNthCalledWith(
+            3,
+            `${site.url}/v1/models`,
+            expect.objectContaining({
+              headers: { 'x-api-key': 'sk-remote-model-key', 'Content-Type': 'application/json' },
+            })
+          );
+        }
+      }
+
+      if (scenario !== 'success' && !hasRemoteKeys) {
+        expect(result.status).toBe('失败');
+        expect(result.error).toContain(scenario === 'auth-error' ? '登录' : portError);
+        expect(stored.models_only).toBeUndefined();
+        expect(stored.models).toEqual(previous.models);
+        return;
+      }
+
+      expect(chromeManager.createPage).toHaveBeenCalledTimes(1);
+      const expectedModels =
+        scenario === 'multiple-keys' ? ['key-model', 'extra-model'] : ['key-model'];
+      expect(result).toMatchObject({
+        status: '成功',
+        modelsOnly: true,
+        models: expectedModels,
+        balance: 123,
+        todayUsage: 2,
+        todayRequests: 6,
+        can_check_in: false,
+        lastRefresh: 12345,
+      });
+      if (scenario === 'partial') {
+        expect(result.issues).toEqual(['部分 API Key 未返回模型，列表可能不完整']);
+      }
+      expect(stored).toEqual({ ...previous, models_only: expectedModels, status: '成功' });
+      const { shared, runtime } = splitDetectionCacheData(stored);
+      expect(getCachedDetectionModels(mergeDetectionCacheData(shared, runtime))).toEqual(
+        expectedModels
+      );
+      expect(getCachedDetectionModels(mergeDetectionCacheData(shared))).toEqual(['shared-model']);
+    }
+  );
+
   it('普通 JSON 成功响应不应启动浏览器', async () => {
     const { ApiService } = await loadApiService({
       httpGetResult: { status: 200, data: { success: true, data: ['model-a'] } },

@@ -16,6 +16,10 @@ import {
 export { createDefaultConfigFileProfiles } from './clients/profile-templates';
 import { extractSessionRecords } from './clients/session-record-parser';
 import { FileState, isRecord, mergeConfigContent } from './clients/config-content';
+import {
+  buildClaudeDesktopFilePreview,
+  validateClaudeDesktopConfigFileProfile,
+} from './clients/claude-desktop-profile';
 import { randomBytes, randomUUID } from 'crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { getApplicationStorage } from './storage/application-storage';
@@ -65,7 +69,13 @@ import type {
   UpsertConfigFileProfileInput,
   ValidateSessionRecordConnectorInput,
 } from '../shared/types/config-file-profile';
-import { isAgentLogoId, normalizeConfigFileAuthMode } from '../shared/types/config-file-profile';
+import {
+  CLAUDE_DESKTOP_CONFIG_PROFILE_ID,
+  CONFIG_FILE_PROFILE_STORAGE_VERSION,
+  isAgentLogoId,
+  isClaudeDesktopConfigProfile,
+  normalizeConfigFileAuthMode,
+} from '../shared/types/config-file-profile';
 import {
   BUILTIN_CLI_IDS,
   BUILTIN_CLI_TYPES,
@@ -94,7 +104,7 @@ import {
 } from './dsh-integration-service';
 
 interface ConfigFileProfileStorage {
-  version: 4;
+  version: typeof CONFIG_FILE_PROFILE_STORAGE_VERSION;
   profiles: ConfigFileProfile[];
 }
 const TRANSACTION_TTL_MS = 10 * 60_000;
@@ -328,7 +338,7 @@ function rebuildRouteCredentialIndex(profiles: ConfigFileProfile[]): void {
 async function writeProfileStorage(profiles: ConfigFileProfile[]): Promise<void> {
   await writeJsonFileAtomically<ConfigFileProfileStorage>(
     getConfigFileProfileStoragePath(),
-    { version: 4, profiles },
+    { version: CONFIG_FILE_PROFILE_STORAGE_VERSION, profiles },
     { trailingNewline: true, mode: 0o600 }
   );
   rebuildRouteCredentialIndex(profiles);
@@ -342,10 +352,11 @@ export async function loadConfigFileProfiles(): Promise<ConfigFileProfile[]> {
         profiles?: ConfigFileProfile[];
       };
       const normalized = Array.isArray(raw.profiles) ? raw.profiles.map(normalizeProfile) : [];
-      const upgraded = upgradeBuiltinProfiles(
-        raw.version === 4 ? normalized : migrateDshConfigFileProfiles(normalized)
-      );
-      if (raw.version !== 4 || upgraded.some((profile, index) => profile !== normalized[index])) {
+      const upgraded = upgradeConfigFileProfiles(normalized, raw.version);
+      if (
+        raw.version !== CONFIG_FILE_PROFILE_STORAGE_VERSION ||
+        upgraded.some((profile, index) => profile !== normalized[index])
+      ) {
         await writeProfileStorage(upgraded);
       }
       rebuildRouteCredentialIndex(upgraded);
@@ -366,11 +377,23 @@ export function prepareConfigFileProfiles(value: unknown): ConfigFileProfileStor
     throw new Error('Invalid client profile storage');
   const normalized = value.profiles.map(profile => normalizeProfile(profile as ConfigFileProfile));
   return {
-    version: 4,
-    profiles: upgradeBuiltinProfiles(
-      value.version === 4 ? normalized : migrateDshConfigFileProfiles(normalized)
-    ),
+    version: CONFIG_FILE_PROFILE_STORAGE_VERSION,
+    profiles: upgradeConfigFileProfiles(normalized, value.version),
   };
+}
+
+function upgradeConfigFileProfiles(profiles: ConfigFileProfile[], version: unknown) {
+  const previousVersion = typeof version === 'number' ? version : 0;
+  const upgraded = upgradeBuiltinProfiles(
+    previousVersion < 4 ? migrateDshConfigFileProfiles(profiles) : profiles
+  );
+  if (
+    previousVersion < CONFIG_FILE_PROFILE_STORAGE_VERSION &&
+    !upgraded.some(profile => profile.id === CLAUDE_DESKTOP_CONFIG_PROFILE_ID)
+  ) {
+    upgraded.push(createBuiltinConfigFileProfile('claudeDesktop', 'third-party', Date.now()));
+  }
+  return upgraded;
 }
 
 async function validateProfile(profile: ConfigFileProfile, requireFiles = true): Promise<void> {
@@ -378,6 +401,7 @@ async function validateProfile(profile: ConfigFileProfile, requireFiles = true):
     throw new Error('此配置来自无密钥备份，请先补全模板和凭证');
   if (!profile.id.trim() || !profile.name.trim()) throw new Error('配置卡片 ID 和名称不能为空');
   if (isDshConfigProfile(profile)) validateDshConfigFileProfile(profile);
+  if (isClaudeDesktopConfigProfile(profile)) validateClaudeDesktopConfigFileProfile(profile);
   const target = profile.target;
   if (
     !target ||
@@ -511,7 +535,7 @@ export async function deleteConfigFileProfile(input: DeleteConfigFileProfileInpu
         'config-file-profiles',
         'config-file-profiles',
         storage.coordinator.version('config-file-profiles'),
-        { version: 4, profiles: remaining },
+        { version: CONFIG_FILE_PROFILE_STORAGE_VERSION, profiles: remaining },
         related
       );
       rebuildRouteCredentialIndex(remaining);
@@ -623,6 +647,8 @@ export async function switchBuiltinConfigFileProfileAuthMode(
     if (!previous || !previous.isExample) throw new Error('只有内置示例支持切换接入方式');
     if (isDshConfigProfile(previous))
       throw new Error('DSH 使用本地路由接入，不支持切换官方登录模板');
+    if (isClaudeDesktopConfigProfile(previous))
+      throw new Error('Claude Desktop 卡片使用本地路由接入');
     if (input.expectedRevision !== undefined && previous.revision !== input.expectedRevision) {
       throw new Error('配置卡片已被其他操作修改，请重新加载');
     }
@@ -1045,6 +1071,8 @@ export async function previewConfigFileProfile(
   const applyMode = input.applyMode || 'merge';
   if (!['merge', 'overwrite'].includes(applyMode)) throw new Error('应用模式无效');
   const isDsh = isDshConfigProfile(profile);
+  const isClaudeDesktop = isClaudeDesktopConfigProfile(profile);
+  if (isClaudeDesktop && applyMode !== 'merge') throw new Error('Claude Desktop 只支持合并写入');
   if (input.restoreDsh && !isDsh) throw new Error('只有 DSH 配置支持恢复接入前状态');
   if (isDsh && !input.restoreDsh) await assertDshProfileInitialized();
   const dshConfig = isDsh && !input.restoreDsh ? await resolveDshProfileConfig(profile) : undefined;
@@ -1054,7 +1082,9 @@ export async function previewConfigFileProfile(
   const files: ConfigFilePreviewItem[] = await Promise.all(
     profile.files.map(async definition => {
       const state = await readFileState(normalizeConfigPath(definition.path));
-      const rendered = renderDefinition(definition, values);
+      const rendered = isClaudeDesktop
+        ? buildClaudeDesktopFilePreview(definition, state, values)
+        : renderDefinition(definition, values);
       let nextContent: string;
       if (isDsh) {
         const isPatch = definition.id === profile.files[0].id;
@@ -1070,6 +1100,8 @@ export async function previewConfigFileProfile(
                 preserveSubagentSettings: true,
               })
             : applyCredentialDocument(state.exists ? state.content : null, values.apiKey);
+      } else if (isClaudeDesktop) {
+        nextContent = rendered.content;
       } else {
         nextContent = mergeConfigContent(definition, state, rendered.content, applyMode);
       }
@@ -1193,6 +1225,14 @@ export async function commitConfigFileProfile(input: CommitConfigFileProfileInpu
       if (!definition || normalizeConfigPath(definition.path) !== preview.path) {
         throw new Error('配置卡片已修改，请重新预览');
       }
+      if (
+        resolvedValues &&
+        isClaudeDesktopConfigProfile(profile) &&
+        buildClaudeDesktopFilePreview(definition, preview, resolvedValues).content !==
+          preview.nextContent
+      ) {
+        throw new Error('Claude Desktop 的本地路由配置已变化，请重新预览');
+      }
       const current = await readFileState(preview.path);
       if (!fileStateMatches(preview, current)) {
         throw new Error(`文件已被外部修改，请重新读取后再保存: ${preview.path}`);
@@ -1215,7 +1255,7 @@ export async function commitConfigFileProfile(input: CommitConfigFileProfileInpu
         if (!fileStateMatches(file, await readFileState(file.path)))
           throw new Error('File changed after preview: ' + file.path);
         await writeTextFileAtomically(file.path, file.nextContent, {
-          mode: file.mode ?? undefined,
+          mode: file.mode ?? (isClaudeDesktopConfigProfile(profile) ? 0o600 : undefined),
         });
         written.push(file);
       }
@@ -1264,7 +1304,7 @@ export async function commitConfigFileProfile(input: CommitConfigFileProfileInpu
           commitCliOperation(journalId, () =>
             storage.write(
               getConfigFileProfileStoragePath(),
-              JSON.stringify({ version: 4, profiles })
+              JSON.stringify({ version: CONFIG_FILE_PROFILE_STORAGE_VERSION, profiles })
             )
           );
           rebuildRouteCredentialIndex(profiles);
@@ -1326,6 +1366,9 @@ export async function saveConfigFile(pathname: string, content: string): Promise
 
 export async function applyConfigFileProfile(input: ApplyConfigFileProfileInput): Promise<void> {
   const profile = normalizeProfile(input.profile);
+  if (isClaudeDesktopConfigProfile(profile)) {
+    throw new Error('Claude Desktop 配置需要先预览再写入');
+  }
   if (profile.files.length === 0) throw new Error('至少需要一个配置文件路径');
   const originals = await Promise.all(
     profile.files.map(async definition => ({

@@ -1,15 +1,26 @@
 import type { Config } from './renderer-config';
 import type { StateVersion } from './app-storage-contract';
 
-export const SITE_EDIT_FIELDS = [
+export const SITE_META_FIELDS = [
   'name',
   'url',
   'site_type',
-  'enabled',
   'group',
-  'has_checkin',
   'force_enable_checkin',
   'extra_links',
+] as const;
+type SiteMetaField = (typeof SITE_META_FIELDS)[number];
+export type SiteMetaUpdates = Partial<Pick<Config['sites'][number], SiteMetaField>>;
+export type SiteMetaPatch = {
+  id: string;
+  fields: SiteMetaUpdates;
+  previous: SiteMetaUpdates;
+};
+
+export const SITE_EDIT_FIELDS = [
+  ...SITE_META_FIELDS,
+  'enabled',
+  'has_checkin',
   'proxy_url',
   'auto_refresh',
   'auto_refresh_interval',
@@ -19,6 +30,7 @@ export const SITE_EDIT_FIELDS = [
 ] as const;
 export type SiteEditField = (typeof SITE_EDIT_FIELDS)[number];
 export type ConfigCommand =
+  | ({ type: 'site.patch' } & SiteMetaPatch)
   | {
       type: 'site.upsert';
       id: string;

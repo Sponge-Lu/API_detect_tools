@@ -10,6 +10,8 @@ import {
   ROUTE_RUNTIME_SLOT_LABEL_HEADER,
   ROUTE_SESSION_ID_HEADER,
   DEFAULT_ROUTE_SESSION_EXTRACTION_RULES,
+  ROUTE_SESSION_AUTO_ARCHIVE_DEFAULT_IDLE_HOURS,
+  ROUTE_SESSION_AUTO_ARCHIVE_MAX_IDLE_HOURS,
   normalizeRouteThinkingEffort,
   type RouteInstance,
   type RouteInstanceKey,
@@ -1004,6 +1006,87 @@ export function archiveRouteInstance(
   }
   delete config.instances[instanceId];
   return true;
+}
+
+/** 解析兜底闲置归档阈值；缺省走默认值，0 表示不做时间兜底（回合结束清理照常生效）。 */
+export function resolveAutoArchiveIdleHours(
+  config: Pick<RouteSessionRoutingConfig, 'autoArchiveIdleHours'>
+): number {
+  const hours = Number(config.autoArchiveIdleHours);
+  if (!Number.isFinite(hours) || hours < 0) {
+    return ROUTE_SESSION_AUTO_ARCHIVE_DEFAULT_IDLE_HOURS;
+  }
+  return Math.min(ROUTE_SESSION_AUTO_ARCHIVE_MAX_IDLE_HOURS, Math.round(hours));
+}
+
+export interface AutoArchiveRouteInstanceOptions {
+  /** 判定该卡对应的对话已经结束；返回 true 时立即归档，不受闲置阈值限制。 */
+  isSessionEnded?: (instance: RouteInstance) => boolean;
+}
+
+/**
+ * 回收会话卡片：同一个客户端的每个对话都会建一张卡，不回收就会随对话数量无限增长。
+ *
+ * 两条互相补充的规则：
+ * 1. 对话已结束（由调用方注入的 `isSessionEnded` 判定，例如 DSH 的回合结束状态）→ 立即归档；
+ * 2. 兜底闲置阈值：最近 idleHours 内没有任何请求的卡片也会归档。
+ *
+ * 保护规则（命中即不归档）：钉住的卡片、没有绑定身份的卡片、没有任何时间戳的历史遗留记录。
+ */
+export function autoArchiveRouteInstances(
+  config: RouteSessionRoutingConfig,
+  now = Date.now(),
+  options: AutoArchiveRouteInstanceOptions = {}
+): { archived: number; closed: number; ended: number; idle: number } {
+  ensureRouteInstanceCollections(config);
+  const idleHours = resolveAutoArchiveIdleHours(config);
+  const idleMs = idleHours * 3_600_000;
+  const isIdle = (instance: RouteInstance): boolean => {
+    if (idleHours <= 0) return false;
+    const referenceAt = instance.lastRequestAt ?? instance.createdAt ?? instance.closedAt ?? 0;
+    return referenceAt > 0 && now - referenceAt >= idleMs;
+  };
+
+  const targets = new Map<string, 'ended' | 'idle'>();
+  for (const instance of Object.values(config.instances)) {
+    if (instance.pinned || !instance.routeKey) continue;
+    if (options.isSessionEnded?.(instance)) {
+      targets.set(instance.id, 'ended');
+      continue;
+    }
+    if (isIdle(instance)) targets.set(instance.id, 'idle');
+  }
+  if (targets.size === 0) return { archived: 0, closed: 0, ended: 0, idle: 0 };
+
+  // 子卡比父卡活跃而被保留时，解除指向已归档父卡的悬空谱系。
+  for (const instance of Object.values(config.instances)) {
+    if (!instance.parentInstanceId || targets.has(instance.id)) continue;
+    if (targets.has(instance.parentInstanceId)) delete instance.parentInstanceId;
+  }
+
+  let archived = 0;
+  let closed = 0;
+  let ended = 0;
+  let idle = 0;
+  // 与手动归档一致：先关闭再移除记录；钉住的卡片与仍在使用的卡片不会进入 targets。
+  for (const [instanceId, reason] of targets) {
+    const instance = config.instances[instanceId];
+    if (!instance) continue;
+    if (instance.routingState === 'active') {
+      instance.routingState = 'closed';
+      instance.closedReason = 'lifecycle';
+      instance.closedAt = now;
+      closed += 1;
+    }
+    delete config.instances[instanceId];
+    archived += 1;
+    if (reason === 'ended') ended += 1;
+    else idle += 1;
+  }
+  for (const [slotKey, instanceId] of Object.entries(config.currentRouteBySlot)) {
+    if (!config.instances[instanceId]) delete config.currentRouteBySlot[slotKey];
+  }
+  return { archived, closed, ended, idle };
 }
 
 function resolveTopLevelRouteInstance(

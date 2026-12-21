@@ -48,7 +48,11 @@ export function SiteCardHeader({
 }: SiteCardHeaderProps) {
   const isCustomCli = accessPointType === 'custom-cli';
   const issueMessages = Array.from(
-    new Set([...(siteResult?.issues || []), ...(siteResult?.error ? [siteResult.error] : [])])
+    new Set([
+      ...(siteResult?.issues || []),
+      ...(siteResult?.modelsOnly ? ['仅刷新了模型，余额、用量和签到状态沿用上次数据'] : []),
+      ...(siteResult?.error ? [siteResult.error] : []),
+    ])
   );
 
   return (

@@ -24,6 +24,7 @@ import type {
   ConfigFileSnapshot,
   ConfigFileTargetCatalogEntry,
 } from '../../../shared/types/config-file-profile';
+import { isClaudeDesktopConfigProfile } from '../../../shared/types/config-file-profile';
 
 import { AppButton } from '../AppButton/AppButton';
 
@@ -66,6 +67,8 @@ export function RuleEditor(props: {
 }) {
   const { profile } = props;
   const isDsh = isDshConfigProfile(profile);
+  const isClaudeDesktop = isClaudeDesktopConfigProfile(profile);
+  const managedFiles = isDsh || isClaudeDesktop;
   const authMode = profile.authMode ?? 'third-party';
   const isOfficial = authMode === 'official';
   const [resolvedValues, setResolvedValues] = useState<ConfigFileResolvedTargetValues | null>(null);
@@ -116,7 +119,7 @@ export function RuleEditor(props: {
 
   return (
     <div className="space-y-3 p-3">
-      {profile.isExample && !isDsh ? (
+      {profile.isExample && !managedFiles ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--line-soft)] bg-[var(--surface-2)] px-3 py-2">
           <div>
             <span className="text-sm font-semibold">接入方式</span>
@@ -194,7 +197,7 @@ export function RuleEditor(props: {
             </div>
           ) : (
             <>
-              {isDsh ? (
+              {managedFiles ? (
                 <AppInput size="sm" label="配置目标" value="本地路由" readOnly />
               ) : (
                 <AppSelect
@@ -456,7 +459,7 @@ export function RuleEditor(props: {
         <AppButton
           variant="tertiary"
           size="sm"
-          disabled={isDsh}
+          disabled={managedFiles}
           onClick={() =>
             props.onUpdate(item => ({ ...item, files: [...item.files, createFile(item.id)] }))
           }
@@ -502,7 +505,7 @@ export function RuleEditor(props: {
                   containerClassName="min-w-0 flex-1"
                   aria-label={`${profile.name} 文件路径`}
                   value={file.path}
-                  readOnly={isDsh}
+                  readOnly={managedFiles}
                   placeholder="配置文件路径"
                   onChange={event => props.onUpdateFile(file.id, { path: event.target.value })}
                 />
@@ -525,7 +528,7 @@ export function RuleEditor(props: {
                   variant="tertiary"
                   size="sm"
                   title="删除文件"
-                  disabled={isDsh}
+                  disabled={managedFiles}
                   aria-label={`${profile.name} 删除文件 ${fileIndex + 1}`}
                   onClick={() => props.onRequestDeleteFile(file.id)}
                 >
@@ -546,7 +549,7 @@ export function RuleEditor(props: {
                       <textarea
                         aria-label={`${profile.name} 文件模板`}
                         value={template}
-                        readOnly={isDsh}
+                        readOnly={managedFiles}
                         style={{ height: panelHeight }}
                         onChange={event =>
                           props.onUpdateFile(file.id, { template: event.target.value })
@@ -558,7 +561,7 @@ export function RuleEditor(props: {
                   ) : null}
                   <div className="min-w-0 space-y-2">
                     <span className="flex h-8 items-center text-xs font-medium text-[var(--text-secondary)]">
-                      {isDsh ? '模板示例（实际内容请点预览写入）' : '配置预览'}
+                      {managedFiles ? '模板示例（实际内容请点预览写入）' : '配置预览'}
                     </span>
                     <pre
                       style={{ height: panelHeight }}

@@ -178,15 +178,16 @@ export async function deleteLocalApiKey(
   });
 }
 
-async function fetchModels(
+export async function fetchApiKeyModels(
   baseUrl: string,
-  record: LocalApiKeyRecord,
-  authScheme?: RouteAuthScheme
+  apiKey: string,
+  authScheme?: RouteAuthScheme,
+  options: { timeout?: number; proxyUrl?: string } = {}
 ): Promise<string[]> {
-  const apiKey = resolveApiKeyForUse(record.key, record.source);
   if (!apiKey) throw new Error('API Key 为空或被掩码隐藏');
   const response = await httpGet(buildVersionedApiUrl(baseUrl, 'models'), {
-    timeout: MODEL_FETCH_TIMEOUT_MS,
+    timeout: options.timeout ?? MODEL_FETCH_TIMEOUT_MS,
+    ...(options.proxyUrl ? { proxyUrl: options.proxyUrl } : {}),
     headers: { ...buildApiKeyHeaders(apiKey, authScheme), 'Content-Type': 'application/json' },
   });
   if (response.status < 200 || response.status >= 300) {
@@ -210,7 +211,11 @@ export async function refreshLocalApiKeys(
   for (const record of targets) {
     const requestStartedAt = Date.now();
     try {
-      const models = await fetchModels(baseUrl, record, account.routeAuthScheme);
+      const models = await fetchApiKeyModels(
+        baseUrl,
+        resolveApiKeyForUse(record.key, record.source),
+        account.routeAuthScheme
+      );
       record.models = models;
       record.modelsFetchedAt = requestStartedAt;
       record.updatedAt = Date.now();

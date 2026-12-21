@@ -26,8 +26,8 @@ export function SettingsPage() {
   const saveConfig = async (newConfig: Config) => {
     try {
       useConfigStore.getState().setSaving(true);
-      await saveAppConfig(newConfig);
-      useConfigStore.getState().setConfig(newConfig);
+      const saved = await saveAppConfig(newConfig);
+      useConfigStore.getState().setConfig(saved);
       sessionEventLog.success('settings', '应用设置已保存');
     } catch (error) {
       Logger.error('保存配置失败:', error);

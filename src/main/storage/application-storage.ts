@@ -6,6 +6,7 @@ import { decryptField } from '../config-field-crypto';
 import { AppDatabase } from './database/app-database';
 import { StorageCoordinator, StorageConflictError } from './database/storage-coordinator';
 import type { StateVersion, StableScope } from '../../shared/types/app-storage-contract';
+import { CONFIG_FILE_PROFILE_STORAGE_VERSION } from '../../shared/types/config-file-profile';
 import { DocumentStore } from './repositories/document-store';
 import {
   STORAGE_DOCUMENT_PATHS,
@@ -445,7 +446,12 @@ function validateDocumentVersions(documents: StorageDocuments): void {
       id !== 'close-behavior-settings' &&
       id !== 'update-settings'
     ) {
-      const max = id === 'config-file-profiles' ? 4 : id === 'route-state-affinity' ? 2 : 1;
+      const max =
+        id === 'config-file-profiles'
+          ? CONFIG_FILE_PROFILE_STORAGE_VERSION
+          : id === 'route-state-affinity'
+            ? 2
+            : 1;
       if (!/^\d+$/.test(String(version)) || Number(version) > max)
         throw new Error('Unsupported future storage version: ' + id);
     }

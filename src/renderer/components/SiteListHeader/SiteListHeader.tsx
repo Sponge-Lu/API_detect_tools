@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { ArrowDown, ArrowUp } from 'lucide-react';
 import { COLUMN_MAX_WIDTH, COLUMN_MIN_WIDTH } from '../../../shared/constants';
 import {
@@ -6,13 +6,10 @@ import {
   getRouteHistoryEndpointLabel,
   normalizeRouteHistoryEndpoint,
   ROUTE_HISTORY_ENDPOINTS,
-  type HistoryEndpointTrack,
 } from '../../../shared/types/route-proxy';
 import type { SiteType } from '../../../shared/types/site';
-import {
-  HISTORY_POLL_INTERVAL_MS,
-  HISTORY_TOTAL_ENDPOINT,
-} from '../Route/Usability/HistoryBucketBars';
+import { HISTORY_TOTAL_ENDPOINT } from '../Route/Usability/HistoryBucketBars';
+import { useHistoryEndpoints } from '../Route/Usability/SiteHistory';
 import { useUIStore } from '../../store/uiStore';
 import type { SortField, SortOrder } from '../../store/uiStore';
 import { buildSiteGridTemplate } from '../../utils/siteGridTemplate';
@@ -70,68 +67,29 @@ function clampColumnWidth(width: number): number {
   return Math.max(COLUMN_MIN_WIDTH, Math.min(COLUMN_MAX_WIDTH, width));
 }
 
-function getEndpointOptions(data: unknown): string[] {
-  const discoveredEndpoints = Array.isArray(data)
-    ? data.flatMap(item => {
-        if (!item || typeof item !== 'object') return [];
-        const track = item as Partial<HistoryEndpointTrack>;
-        const rawEndpoint =
-          typeof track.targetEndpoint === 'string' ? track.targetEndpoint.trim() : '';
-        const endpoint = normalizeRouteHistoryEndpoint(rawEndpoint);
-        return endpoint ? [endpoint] : [];
-      })
-    : [];
-
+function getEndpointOptions(data?: string[]): string[] {
+  if (!data) return [];
+  const discoveredEndpoints = data.map(normalizeRouteHistoryEndpoint).filter(Boolean);
   return Array.from(new Set<string>([...ROUTE_HISTORY_ENDPOINTS, ...discoveredEndpoints])).sort(
     compareRouteHistoryEndpoints
   );
 }
 
 function HistoryHeaderControls() {
-  const selectedEndpoint = useUIStore(state => state.historyTargetEndpoint);
+  const selectedEndpoint =
+    useUIStore(state => state.historyTargetEndpoint) ?? HISTORY_TOTAL_ENDPOINT;
   const setSelectedEndpoint = useUIStore(state => state.setHistoryTargetEndpoint);
-  const [endpoints, setEndpoints] = useState<string[]>([]);
+  const observedEndpoints = useHistoryEndpoints();
+  const endpoints = useMemo(() => getEndpointOptions(observedEndpoints), [observedEndpoints]);
 
   useEffect(() => {
-    let cancelled = false;
-    let pollTimer: ReturnType<typeof setInterval> | null = null;
-
-    const loadEndpoints = async () => {
-      const routeApi = window.electronAPI?.route;
-      if (!routeApi?.getHistoryBuckets) return;
-
-      try {
-        const response = await routeApi.getHistoryBuckets({
-          window: '48h',
-          bucketSize: '2h',
-        });
-        if (!cancelled && response?.success) {
-          setEndpoints(getEndpointOptions(response.data));
-        }
-      } catch {
-        // History is a best-effort visualization; keep the last endpoint list on a poll failure.
-      }
-    };
-
-    void loadEndpoints();
-    pollTimer = setInterval(() => {
-      if (!cancelled) void loadEndpoints();
-    }, HISTORY_POLL_INTERVAL_MS);
-
-    return () => {
-      cancelled = true;
-      if (pollTimer) clearInterval(pollTimer);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (selectedEndpoint === HISTORY_TOTAL_ENDPOINT) return;
-    if (endpoints.length === 0) {
-      if (selectedEndpoint !== null) setSelectedEndpoint(null);
-      return;
+    if (
+      endpoints.length > 0 &&
+      selectedEndpoint !== HISTORY_TOTAL_ENDPOINT &&
+      !endpoints.includes(selectedEndpoint)
+    ) {
+      setSelectedEndpoint(HISTORY_TOTAL_ENDPOINT);
     }
-    if (selectedEndpoint && endpoints.includes(selectedEndpoint)) return;
-    setSelectedEndpoint(endpoints[0]);
   }, [endpoints, selectedEndpoint, setSelectedEndpoint]);
 
   return (

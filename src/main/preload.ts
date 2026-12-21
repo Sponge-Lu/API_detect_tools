@@ -50,7 +50,11 @@ async function invokeRoute(channel: string, ...args: unknown[]): Promise<any> {
 
 import { contextBridge, ipcRenderer } from 'electron';
 import type { Config } from '../shared/types/renderer-config';
-import { buildConfigCommands } from '../shared/types/config-commands';
+import {
+  buildConfigCommands,
+  type ConfigCommandBatch,
+  type SiteMetaPatch,
+} from '../shared/types/config-commands';
 import { generateSiteId } from '../shared/types/site';
 import {
   buildCustomCliCommands,
@@ -95,18 +99,19 @@ async function saveConfigCommands(config: Config): Promise<Config> {
   if (!previous || !config.storageVersion)
     throw new Error('Configuration snapshot expired; reload before saving');
   for (const site of config.sites) site.id ||= generateSiteId();
-  const result = await ipcRenderer.invoke('config:commands', {
+  return applyConfigCommandBatch({
     version: config.storageVersion,
     commands: buildConfigCommands(previous, config),
   });
+}
+async function applyConfigCommandBatch(batch: ConfigCommandBatch): Promise<Config> {
+  const result = await ipcRenderer.invoke('config:commands', batch);
   if (!result.success)
     throw Object.assign(new Error(result.error.message), {
       code: result.error.code,
       currentVersion: result.error.currentVersion,
     });
-  rememberConfig(result.data);
-  config.storageVersion = result.data.storageVersion;
-  return result.data;
+  return rememberConfig(result.data);
 }
 import type { ThemeMode } from '../shared/theme/themePresets';
 import type {
@@ -147,6 +152,8 @@ const electronAPI = {
   // 原有的API
   loadConfig: async () => rememberConfig(await ipcRenderer.invoke('load-config')),
   saveConfig: saveConfigCommands,
+  saveSiteMetadata: (version: StateVersion, patch: SiteMetaPatch) =>
+    applyConfigCommandBatch({ version, commands: [{ ...patch, type: 'site.patch' }] }),
   sites: {
     add: (site: any) => ipcRenderer.invoke('sites:add', site),
     update: (id: string, updates: any) => ipcRenderer.invoke('sites:update', id, updates),
@@ -218,7 +225,8 @@ const electronAPI = {
   // 令牌管理API (重构后的新接口)
   token: {
     // 初始化站点账号（一次性从浏览器获取所有数据）
-    initializeSite: (baseUrl: string) => ipcRenderer.invoke('token:initialize-site', baseUrl),
+    initializeSite: (baseUrl: string, accessToken?: string) =>
+      ipcRenderer.invoke('token:initialize-site', baseUrl, accessToken),
     // 刷新显示数据（使用access_token获取余额、使用量等）
     refreshDisplayData: (account: any) => ipcRenderer.invoke('token:refresh-display-data', account),
     // 从浏览器登录态刷新账户基础信息（user_id / username / access_token）
@@ -652,6 +660,7 @@ const electronAPI = {
           | 'recentWindowHours'
           | 'historyRetentionDays'
           | 'overrideRetentionDays'
+          | 'autoArchiveIdleHours'
         >
       >
     ) => invokeRoute('route:update-session-settings', settings),
@@ -672,6 +681,7 @@ const electronAPI = {
     },
     fetchLatestLog: (params: { siteId: string; model?: string }) =>
       invokeRoute('route:fetch-latest-log', params),
+    getHistorySnapshot: () => invokeRoute('route:getHistorySnapshot'),
     getHistoryBuckets: (query: {
       window: '48h';
       bucketSize: '2h';

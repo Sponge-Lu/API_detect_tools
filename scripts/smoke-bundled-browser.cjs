@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { createHash } = require('node:crypto');
+const { spawnSync } = require('node:child_process');
 const puppeteer = require('puppeteer-core');
 
 function verifyPackagedApplication(resourceRoot) {
@@ -66,6 +67,13 @@ async function main() {
     throw new Error('Pass the packaged resources directory to verify:packaged');
   const platform = args[1] || process.platform;
   const arch = args[2] || process.arch;
+  const isNativeTarget = platform === process.platform && arch === process.arch;
+  if (verifyApp && !isNativeTarget) {
+    throw new Error(
+      `Packaged browser verification for ${platform}-${arch} requires a matching runner ` +
+        `(received ${process.platform}-${process.arch})`
+    );
+  }
   const osName = { win32: 'win', darwin: 'mac', linux: 'linux' }[platform];
   const root = path.resolve(args[0] || 'resources');
   if (verifyApp) verifyPackagedApplication(root);
@@ -83,13 +91,22 @@ async function main() {
     throw new Error('Bundled browser version differs from the pinned development version');
   if (!version || !fs.statSync(executablePath).isFile() || fs.statSync(executablePath).size === 0)
     throw new Error('Bundled browser is incomplete');
-  if (platform !== process.platform || arch !== process.arch) {
+  if (!isNativeTarget) {
     console.log('Bundled browser resources verified for ' + platform + '-' + arch);
     return;
   }
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'api-hub-browser-smoke-'));
   let browser;
   try {
+    if (verifyApp && platform === 'win32') {
+      const login = spawnSync(
+        require('electron'),
+        [__filename, '--windows-login-smoke', root, userDataDir],
+        { stdio: 'inherit', timeout: 90000 }
+      );
+      if (login.error) throw login.error;
+      if (login.status !== 0) throw new Error('Packaged browser login smoke failed');
+    }
     browser = await puppeteer.launch({
       executablePath,
       userDataDir,
@@ -116,10 +133,47 @@ async function main() {
   }
 }
 
-main().catch(error => {
-  const message = error instanceof Error ? error.message : String(error);
-  console.error(error);
-  // 输出 workflow command，使失败原因出现在 GitHub 注解里（无需下载日志）
-  console.log('::error::' + message.replace(/\r?\n/g, ' | '));
-  process.exitCode = 1;
-});
+async function smokeWindowsLogin(root, userDataDir) {
+  const { app } = require('electron');
+  const { createServer } = require('node:http');
+  const { once } = require('node:events');
+  Object.defineProperty(process, 'resourcesPath', { value: root });
+  app.setPath('userData', userDataDir);
+  await app.whenReady();
+  const { ChromeManager } = require(path.join(root, 'app.asar/dist/main/chrome-manager.js'));
+  const manager = new ChromeManager();
+  let requested = false;
+  const server = createServer((request, response) => {
+    requested = true;
+    response.setHeader('Content-Type', 'text/html');
+    response.end('<title>Browser login smoke</title>');
+  });
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    if (manager.getResolvedBrowserPath() !== path.join(root, 'chromium/win-x64/chrome.exe')) {
+      throw new Error('Packaged login did not resolve the bundled browser');
+    }
+    const result = await manager.launchForLogin(`http://127.0.0.1:${server.address().port}/login`);
+    if (!result.success) throw new Error(result.message);
+    if (!requested) await once(server, 'request', { signal: AbortSignal.timeout(10000) });
+    console.log('Packaged browser login smoke passed');
+  } finally {
+    manager.forceCleanup();
+    server.close();
+  }
+}
+
+const windowsLoginSmoke = process.versions.electron && process.argv[2] === '--windows-login-smoke';
+const run = windowsLoginSmoke ? smokeWindowsLogin(process.argv[3], process.argv[4]) : main();
+run
+  .catch(error => {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(error);
+    // 输出 workflow command，使失败原因出现在 GitHub 注解里（无需下载日志）
+    console.log('::error::' + message.replace(/\r?\n/g, ' | '));
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    if (windowsLoginSmoke) require('electron').app.exit(process.exitCode ?? 0);
+  });

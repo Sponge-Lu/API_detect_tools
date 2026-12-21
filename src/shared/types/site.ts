@@ -224,6 +224,8 @@ export function isSiteCheckinEnabled(site: { force_enable_checkin?: boolean }): 
 /** 检测结果缓存（账户级或站点级） */
 export interface DetectionCacheData {
   models?: string[];
+  /** API Key model list from a partial refresh, scoped to the cache owner. */
+  models_only?: string[];
   balance?: number;
   today_usage?: number;
   today_prompt_tokens?: number;
@@ -261,6 +263,7 @@ export interface SiteSharedDetectionData {
 
 /** 账户级私有检测缓存 */
 export interface AccountRuntimeDetectionData {
+  models_only?: string[];
   balance?: number;
   today_usage?: number;
   today_prompt_tokens?: number;
@@ -279,6 +282,10 @@ export interface AccountRuntimeDetectionData {
 
 /** 无账户站点的站点级私有缓存 */
 export type SiteRuntimeDetectionData = AccountRuntimeDetectionData;
+
+export function getCachedDetectionModels(cache?: DetectionCacheData): string[] {
+  return cache?.models_only ?? cache?.models ?? [];
+}
 
 /** 站点级每日快照（用于数据总览历史趋势） */
 export interface SiteDailySnapshot {
@@ -512,6 +519,13 @@ export interface SiteAccount {
   supports_check_in?: boolean;
 }
 
+export interface InitializedSiteAccount extends SiteAccount {
+  supportsCheckIn?: boolean;
+  canCheckIn?: boolean;
+  api_key?: string;
+  api_keys?: ApiKeyInfo[];
+}
+
 // ============= 检测结果类型 =============
 
 /**
@@ -531,6 +545,8 @@ export interface DetectionResult {
   error?: string;
   /** Non-blocking anomalies found while refreshing this site. */
   issues?: string[];
+  /** The model list refreshed while the other display data stayed cached. */
+  modelsOnly?: boolean;
   has_checkin: boolean;
   can_check_in?: boolean;
   apiKeys?: ApiKeyInfo[];
@@ -761,6 +777,7 @@ export function splitDetectionCacheData(cache?: DetectionCacheData): {
   };
 
   const runtime: AccountRuntimeDetectionData = {
+    models_only: cache.models_only,
     balance: cache.balance,
     today_usage: cache.today_usage,
     today_prompt_tokens: cache.today_prompt_tokens,
@@ -789,6 +806,7 @@ export function mergeDetectionCacheData(
 ): DetectionCacheData | undefined {
   const merged: DetectionCacheData = {
     models: shared?.models,
+    models_only: runtime?.models_only,
     user_groups: shared?.user_groups,
     model_pricing: shared?.model_pricing,
     balance: runtime?.balance,

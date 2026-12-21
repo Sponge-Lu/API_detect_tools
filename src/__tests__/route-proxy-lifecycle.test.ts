@@ -84,8 +84,8 @@ afterEach(async () => {
 });
 
 describe('route proxy default enablement', () => {
-  it('defaults to disabled until the user explicitly starts the local route', () => {
-    expect(DEFAULT_ROUTE_PROXY_SERVER_CONFIG.enabled).toBe(false);
+  it('defaults to enabled so the local route is available after startup', () => {
+    expect(DEFAULT_ROUTE_PROXY_SERVER_CONFIG.enabled).toBe(true);
   });
 
   it('does not create a listener during initialization when disabled', async () => {
@@ -94,6 +94,17 @@ describe('route proxy default enablement', () => {
     } as never);
 
     await initializeRouteProxy();
+
+    expect(http.Server.prototype.listen).not.toHaveBeenCalled();
+    expect(getProxyStatus().running).toBe(false);
+  });
+
+  it('does not create a listener when direct startup is requested while disabled', async () => {
+    vi.mocked(unifiedConfigManager.getRoutingConfig).mockReturnValue({
+      server: { enabled: false, host: '127.0.0.1', port: TEST_PORT, unifiedApiKey: 'sk-route' },
+    } as never);
+
+    await startProxyServer();
 
     expect(http.Server.prototype.listen).not.toHaveBeenCalled();
     expect(getProxyStatus().running).toBe(false);

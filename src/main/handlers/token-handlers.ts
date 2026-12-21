@@ -274,7 +274,7 @@ export function registerTokenHandlers(
   };
 
   // 初始化站点账号
-  handleStorageIpc('token:initialize-site', async (_, baseUrl: string) => {
+  handleStorageIpc('token:initialize-site', async (_, baseUrl: string, accessToken?: string) => {
     try {
       const mainWindow = getMainWindow();
       const siteAccount = await tokenService.initializeSiteAccount(
@@ -282,9 +282,11 @@ export function registerTokenHandlers(
         true,
         600000,
         (status: string) => sendSiteInitStatus(mainWindow, status),
-        { loginMode: true }
+        { loginMode: true, ...(accessToken?.trim() ? { accessToken: accessToken.trim() } : {}) }
       );
-      chromeManager.completeLogin();
+      if (!accessToken?.trim()) {
+        chromeManager.completeLogin();
+      }
       // 站点初始化完成后，不立即关闭浏览器
       // 让浏览器保持打开状态，以便后续的 API 调用（如获取模型列表）可以复用同一个浏览器会话
       // 浏览器会在引用计数为0后延迟60秒自动关闭

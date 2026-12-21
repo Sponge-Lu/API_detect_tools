@@ -110,6 +110,7 @@ import {
   DEFAULT_ANALYTICS_CONFIG,
   DEFAULT_MODEL_REGISTRY_CONFIG,
   DEFAULT_ROUTE_SESSION_ROUTING_CONFIG,
+  ROUTE_SESSION_AUTO_ARCHIVE_MAX_IDLE_HOURS,
   ROUTE_SOURCE_PROTOCOLS,
   buildRouteEndpointCapabilityKey,
   buildStatsKey,
@@ -1506,6 +1507,14 @@ export class UnifiedConfigManager {
         (r.sessionRouting?.overrideRetentionDays || 0) > 0
           ? Math.round(r.sessionRouting!.overrideRetentionDays!)
           : DEFAULT_ROUTE_SESSION_ROUTING_CONFIG.overrideRetentionDays,
+      autoArchiveIdleHours:
+        Number.isFinite(r.sessionRouting?.autoArchiveIdleHours) &&
+        (r.sessionRouting?.autoArchiveIdleHours as number) >= 0
+          ? Math.min(
+              ROUTE_SESSION_AUTO_ARCHIVE_MAX_IDLE_HOURS,
+              Math.round(r.sessionRouting!.autoArchiveIdleHours!)
+            )
+          : DEFAULT_ROUTE_SESSION_ROUTING_CONFIG.autoArchiveIdleHours,
     };
     if (!r.modelRegistry) {
       r.modelRegistry = { ...DEFAULT_MODEL_REGISTRY_CONFIG };
@@ -1553,7 +1562,7 @@ export class UnifiedConfigManager {
     delete (s as typeof s & { responsesStateDefaultChannel?: unknown })
       .responsesStateDefaultChannel;
     delete (s as typeof s & { corsAllowedOrigins?: unknown }).corsAllowedOrigins;
-    if (s.enabled === undefined) s.enabled = false;
+    if (typeof s.enabled !== 'boolean') s.enabled = true;
 
     // v3.0.6: 账户级 cli_config 规范化
     for (const account of config.accounts || []) {
@@ -2894,6 +2903,7 @@ export class UnifiedConfigManager {
     recentWindowHours?: number;
     historyRetentionDays?: number;
     overrideRetentionDays?: number;
+    autoArchiveIdleHours?: number;
   }): Promise<void> {
     return this.mutateConfig(async () => {
       if (!this.config) throw new Error('Config not loaded');

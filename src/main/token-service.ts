@@ -52,7 +52,7 @@ import type {
   RefreshAccountResult,
   AccountBasicInfoRefreshResult,
 } from './types/token';
-import type { CheckinStats } from '../shared/types/site';
+import type { CheckinStats, InitializedSiteAccount } from '../shared/types/site';
 import { getAllUserIdHeaders } from '../shared/utils/headers';
 import Logger from './utils/logger';
 
@@ -186,7 +186,7 @@ export class TokenService {
     maxWaitTime: number = 600000,
     onStatus?: (status: string) => void,
     options?: InitializeSiteAccountOptions
-  ): Promise<SiteAccount> {
+  ): Promise<InitializedSiteAccount> {
     return authenticationOperations.initializeSiteAccount(
       this.authenticationOperationsContext,
       baseUrl,

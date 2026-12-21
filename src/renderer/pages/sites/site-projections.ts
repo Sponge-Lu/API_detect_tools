@@ -14,7 +14,7 @@ import {
   buildCustomCliRouteSiteId,
 } from '../../../shared/utils/customCliRouteId';
 
-// 账户信息（来自 accounts:list IPC）
+// 托管账户来自配置快照，直连配置使用虚拟账户。
 export interface AccountInfo {
   id: string;
   account_name: string;
@@ -22,7 +22,7 @@ export interface AccountInfo {
   username?: string;
   access_token?: string;
   api_key?: string;
-  status: string;
+  status?: string;
   auth_source: AccountAuthSource | 'browser' | 'custom-cli';
   browser_profile_path?: string;
   auto_refresh?: boolean;

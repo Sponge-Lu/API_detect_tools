@@ -1,11 +1,8 @@
 # Dependencies
 node_modules/
 
-# Isolated storage verification, generated native packages and local npm downloads
-/.cache/architecture-refactor-tests/
-/.cache/storage-tests/
-/.cache/npm/
-/.cache/lan-tests/
+# Local verification artifacts, browser profiles and package caches
+/.cache/
 
 # Build outputs
 dist/

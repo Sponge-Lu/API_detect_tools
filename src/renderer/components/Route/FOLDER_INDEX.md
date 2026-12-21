@@ -19,7 +19,8 @@
 | `DshConfigControls.tsx` | DSH 状态与模型目录读取；编辑器仅在基本信息下方展示高级操作：检测、旧会话迁移及恢复预览 |
 | `Redirection/ModelRedirectionTab.tsx` | 模型映射工作区：重定向模型列表（行内 `编辑` 文本按钮 + 删除图标按钮，独立渲染时同步/新增动作回退到工具栏）、来源优先级详情与编辑模态框 |
 | `Redirection/ModelDiscoveryDialog.tsx` | 自动归组候选的搜索与勾选启用；只创建用户所选重定向，并持续收录同类原始模型 |
-| `Usability/HistoryBucketBars.tsx` | 站点管理 History 列复用的单轨 48 小时 / 2 小时成功率条形图；按表头选择实际请求端点，通过 `route:getHistoryBuckets` IPC 获取数据并按成功率渐变着色，条形图右侧内联汇总 48h 请求数与加权成功率 |
+| `Usability/SiteHistory.tsx` | 站点列表每分钟共享一次 `route:getHistorySnapshot` 查询；独立组件使用 `route:getHistoryBuckets`，刷新失败时保留上次成功数据 |
+| `Usability/HistoryBucketBars.tsx` | 按表头选择实际请求端点，展示 24 个 2h 时间桶和 48h 请求数与加权成功率 |
 | `ProxyStats/ProxyStatsTab.tsx` | 路由页代理服务器配置与启停结果提示、local-route profile 独立凭证生成/轮换、亲和映射影响预览/确认清理与 CLI 路由模型选择面板 |
 
 ## 更新日志

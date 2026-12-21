@@ -7,6 +7,12 @@ export type StreamingProtocol = Exclude<CliTargetProtocol, 'native'>;
 type JsonRecord = Record<string, unknown>;
 type FinishReason = 'stop' | 'tool_calls' | 'length';
 
+export interface ProtocolSseUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+}
+
 interface Usage {
   inputTokens?: number;
   outputTokens?: number;
@@ -68,11 +74,7 @@ function readUsage(value: unknown): Usage {
   return {
     inputTokens,
     outputTokens,
-    totalTokens:
-      finiteNumber(source.total_tokens) ??
-      (inputTokens !== undefined && outputTokens !== undefined
-        ? inputTokens + outputTokens
-        : undefined),
+    totalTokens: finiteNumber(source.total_tokens),
   };
 }
 
@@ -474,7 +476,8 @@ class ProtocolSseWriter {
 
   constructor(
     private readonly protocol: StreamingProtocol,
-    private readonly model: string
+    private readonly model: string,
+    private readonly includeStreamUsage: boolean
   ) {}
 
   write(event: CanonicalEvent): Buffer[] {
@@ -496,6 +499,11 @@ class ProtocolSseWriter {
     if (event.type === 'tool-end') chunks.push(...this.writeToolEnd(event.key));
     if (event.type === 'terminal') chunks.push(...this.writeTerminal(event.finishReason));
     return chunks;
+  }
+
+  getUsage(): ProtocolSseUsage | undefined {
+    if (!Object.values(this.usage).some(value => value !== undefined)) return undefined;
+    return { ...this.usage };
   }
 
   private ensureStart(): Buffer[] {
@@ -763,11 +771,11 @@ class ProtocolSseWriter {
       chunks.push(
         this.chatChunk(
           {},
-          reason === 'tool_calls' ? 'tool_calls' : reason === 'length' ? 'length' : 'stop',
-          this.usage
-        ),
-        eventFrame(null, '[DONE]')
+          reason === 'tool_calls' ? 'tool_calls' : reason === 'length' ? 'length' : 'stop'
+        )
       );
+      if (this.includeStreamUsage) chunks.push(this.chatChunk({}, null, this.usage));
+      chunks.push(eventFrame(null, '[DONE]'));
     }
     this.completed = true;
     return chunks;
@@ -872,7 +880,7 @@ class ProtocolSseWriter {
       object: 'chat.completion.chunk',
       created: this.createdAt,
       model: this.model,
-      choices: [{ index: 0, delta, finish_reason: finishReason }],
+      choices: usage ? [] : [{ index: 0, delta, finish_reason: finishReason }],
       ...(usage
         ? {
             usage: {
@@ -881,7 +889,9 @@ class ProtocolSseWriter {
               total_tokens: usage.totalTokens ?? inputTokens + outputTokens,
             },
           }
-        : {}),
+        : this.includeStreamUsage
+          ? { usage: null }
+          : {}),
     });
   }
 }
@@ -895,12 +905,17 @@ export class IncrementalProtocolSseTransformer {
     sourceProtocol: StreamingProtocol;
     targetProtocol: StreamingProtocol;
     model: string;
+    includeStreamUsage?: boolean;
   }) {
     if (params.sourceProtocol === params.targetProtocol) {
       throw new ProtocolSseTransformError('protocols_must_differ');
     }
     this.parser = new CanonicalSseParser(params.targetProtocol);
-    this.writer = new ProtocolSseWriter(params.sourceProtocol, params.model);
+    this.writer = new ProtocolSseWriter(
+      params.sourceProtocol,
+      params.model,
+      params.includeStreamUsage === true
+    );
   }
 
   transform(chunk: Buffer): Buffer[] {
@@ -913,6 +928,10 @@ export class IncrementalProtocolSseTransformer {
     if (status === 'open') throw new ProtocolSseTransformError('missing_terminal_event');
     if (status === 'failed') throw new ProtocolSseTransformError('upstream_error_event');
     return chunks;
+  }
+
+  getUsage(): ProtocolSseUsage | undefined {
+    return this.writer.getUsage();
   }
 
   getStatus(): ProtocolSseTransformStatus {

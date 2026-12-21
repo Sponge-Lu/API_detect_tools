@@ -28,7 +28,7 @@ jobs:
           - os: windows-latest
             platform: win
             arch: x64
-          - os: macos-latest
+          - os: macos-15-intel
             platform: mac
             arch: x64
           - os: macos-latest
@@ -182,6 +182,20 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
 
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+
+      - name: Extract release notes
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = [regex]::Escape($env:GITHUB_REF_NAME)
+          $log = Get-Content CHANGELOG.md -Raw -Encoding UTF8
+          $notes = [regex]::Match($log, "(?ms)^## \[$tag\][^\n]*\n(.*?)(?=^## |\z)").Groups[1].Value.Trim()
+          if (!$notes) { throw "Missing release notes for $env:GITHUB_REF_NAME" }
+          Set-Content release-notes.md $notes -Encoding UTF8
+
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
@@ -216,6 +230,7 @@ jobs:
         uses: softprops/action-gh-release@v1
         with:
           files: artifacts/**/*
+          body_path: release-notes.md
           draft: false
           prerelease: false
         env:

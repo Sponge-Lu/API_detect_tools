@@ -1,18 +1,19 @@
 import {
   compareRouteHistoryEndpoints,
+  historyScopeKey,
   normalizeRouteHistoryEndpoint,
   type HistoryBucket,
   type HistoryEndpointTrack,
   type RouteAnalyticsBucket,
   type RouteHistoryBucketsQuery,
+  type RouteHistorySnapshot,
 } from '../shared/types/route-proxy';
 import { getCliTargetEndpoint } from '../shared/types/cli-config';
-import { unifiedConfigManager } from './unified-config-manager';
-import { getApplicationStorage } from './storage/application-storage';
+import { getAnalyticsBucketsInRange } from './route-analytics-service';
 
 const WINDOW_48H_MS = 48 * 60 * 60 * 1000;
 const BUCKET_2H_MS = 2 * 60 * 60 * 1000;
-const BUCKET_COUNT = 24;
+const BUCKET_COUNT = WINDOW_48H_MS / BUCKET_2H_MS;
 
 function getBucketStartTime(timestamp: number): number {
   return Math.floor(timestamp / BUCKET_2H_MS) * BUCKET_2H_MS;
@@ -27,29 +28,10 @@ function endpointIdentity(bucket: RouteAnalyticsBucket): string | null {
   );
 }
 
-function getRouteAnalyticsBuckets(params: {
-  siteId?: string;
-  accountId?: string;
-  windowMs: number;
-}): RouteAnalyticsBucket[] {
-  const routingConfig = unifiedConfigManager.getRoutingConfig();
-  const cutoff = Date.now() - params.windowMs;
-  const storage = getApplicationStorage();
-  const buckets = storage
-    ? (storage.documents.analyticsBuckets(
-        cutoff,
-        Number.MAX_SAFE_INTEGER
-      ) as RouteAnalyticsBucket[])
-    : Object.values(routingConfig.analytics.buckets);
-  return buckets.filter(bucket => {
-    if (bucket.bucketStart < cutoff) return false;
-    if (params.siteId && bucket.siteId !== params.siteId) return false;
-    if (params.accountId && bucket.accountId !== params.accountId) return false;
-    return true;
-  });
-}
-
-function buildTrack(routeBuckets: RouteAnalyticsBucket[], now: number): HistoryBucket[] {
+function buildTrack(
+  routeBuckets: RouteAnalyticsBucket[],
+  oldestBucketStart: number
+): HistoryBucket[] {
   const aggregated = new Map<number, { success: number; total: number }>();
   for (const bucket of routeBuckets) {
     const bucketStart = getBucketStartTime(bucket.bucketStart);
@@ -58,7 +40,6 @@ function buildTrack(routeBuckets: RouteAnalyticsBucket[], now: number): HistoryB
     existing.success += bucket.successCount;
     aggregated.set(bucketStart, existing);
   }
-  const oldestBucketStart = getBucketStartTime(now - WINDOW_48H_MS);
   return Array.from({ length: BUCKET_COUNT }, (_, index) => {
     const bucketStart = oldestBucketStart + index * BUCKET_2H_MS;
     const data = aggregated.get(bucketStart);
@@ -71,24 +52,66 @@ function buildTrack(routeBuckets: RouteAnalyticsBucket[], now: number): HistoryB
   });
 }
 
-export function getHistoryBuckets(query: RouteHistoryBucketsQuery): HistoryEndpointTrack[] {
-  const now = Date.now();
-  const groups = new Map<string, RouteAnalyticsBucket[]>();
-  for (const bucket of getRouteAnalyticsBuckets({
-    siteId: query.siteId,
-    accountId: query.accountId,
-    windowMs: WINDOW_48H_MS,
-  })) {
-    const identity = endpointIdentity(bucket);
-    if (!identity) continue;
-    const group = groups.get(identity) || [];
-    group.push(bucket);
-    groups.set(identity, group);
-  }
+type EndpointGroups = Map<string, RouteAnalyticsBucket[]>;
+
+function groupBucket(groups: EndpointGroups, endpoint: string, bucket: RouteAnalyticsBucket) {
+  const group = groups.get(endpoint);
+  if (group) group.push(bucket);
+  else groups.set(endpoint, [bucket]);
+}
+
+function buildTracks(groups: EndpointGroups, oldestBucketStart: number): HistoryEndpointTrack[] {
   return Array.from(groups, ([targetEndpoint, buckets]) => ({
     targetEndpoint,
-    buckets: buildTrack(buckets, now),
+    buckets: buildTrack(buckets, oldestBucketStart),
   })).sort((left, right) =>
     compareRouteHistoryEndpoints(left.targetEndpoint, right.targetEndpoint)
   );
+}
+
+function readHistoryWindow() {
+  const end = getBucketStartTime(Date.now()) + BUCKET_2H_MS;
+  const oldestBucketStart = end - WINDOW_48H_MS;
+  return { oldestBucketStart, buckets: getAnalyticsBucketsInRange(oldestBucketStart, end) };
+}
+
+export function getHistoryBuckets(query: RouteHistoryBucketsQuery): HistoryEndpointTrack[] {
+  const { oldestBucketStart, buckets } = readHistoryWindow();
+  const groups: EndpointGroups = new Map();
+  for (const bucket of buckets) {
+    if (query.siteId && bucket.siteId !== query.siteId) continue;
+    if (query.accountId && bucket.accountId !== query.accountId) continue;
+    const identity = endpointIdentity(bucket);
+    if (identity) groupBucket(groups, identity, bucket);
+  }
+  return buildTracks(groups, oldestBucketStart);
+}
+
+export function getHistorySnapshot(): RouteHistorySnapshot {
+  const { oldestBucketStart, buckets } = readHistoryWindow();
+  const endpoints = new Set<string>();
+  const scopes = new Map<string, EndpointGroups>();
+  function add(key: string, endpoint: string, bucket: RouteAnalyticsBucket) {
+    let groups = scopes.get(key);
+    if (!groups) {
+      groups = new Map();
+      scopes.set(key, groups);
+    }
+    groupBucket(groups, endpoint, bucket);
+  }
+
+  for (const bucket of buckets) {
+    const endpoint = endpointIdentity(bucket);
+    if (!endpoint) continue;
+    endpoints.add(endpoint);
+    if (!bucket.siteId) continue;
+    add(historyScopeKey(bucket.siteId), endpoint, bucket);
+    if (bucket.accountId) add(historyScopeKey(bucket.siteId, bucket.accountId), endpoint, bucket);
+  }
+
+  const tracksByScope: RouteHistorySnapshot['tracksByScope'] = {};
+  for (const [key, groups] of scopes) {
+    tracksByScope[key] = buildTracks(groups, oldestBucketStart);
+  }
+  return { endpoints: [...endpoints].sort(compareRouteHistoryEndpoints), tracksByScope };
 }

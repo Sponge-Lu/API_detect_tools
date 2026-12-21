@@ -33,11 +33,13 @@ interface AgentLogoProps {
   logoId?: AgentLogoId | null;
   agentId?: string | null;
   agentName?: string | null;
+  title?: string;
   className?: string;
 }
 
 const AGENT_LOGOS = {
   claudeCode: { label: 'Claude Code', src: ClaudeCodeIcon },
+  claudeDesktop: { label: 'Claude Desktop', src: ClaudeCodeIcon },
   codex: { label: 'Codex', src: CodexIcon },
   deepseekHarness: { label: 'DeepSeek Harness (DSH)', src: DeepSeekHarnessIcon },
   openCode: { label: 'OpenCode', src: OpenCodeIcon },
@@ -71,6 +73,7 @@ type KnownAgent = AgentLogoId;
 
 const AGENT_ALIASES: Record<KnownAgent, readonly string[]> = {
   claudeCode: ['claudecode', 'anthropicclaude'],
+  claudeDesktop: ['claudedesktop'],
   codex: ['codex', 'codexcli', 'openaicodex'],
   deepseekHarness: ['deepseekharness', 'deepseek', 'dsh'],
   openCode: ['opencode', 'opencodeagent'],
@@ -131,7 +134,13 @@ export function resolveAgentLogoId(
   return null;
 }
 
-export function AgentLogo({ logoId, agentId, agentName, className = 'h-4 w-4' }: AgentLogoProps) {
+export function AgentLogo({
+  logoId,
+  agentId,
+  agentName,
+  title,
+  className = 'h-4 w-4',
+}: AgentLogoProps) {
   const knownAgent = logoId || resolveAgentLogoId(agentId, agentName);
 
   if (!knownAgent) {
@@ -151,7 +160,7 @@ export function AgentLogo({ logoId, agentId, agentName, className = 'h-4 w-4' }:
     <span
       data-agent-logo={knownAgent}
       className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-[var(--radius-sm)] ${className}`}
-      title={logo.label}
+      title={title ?? logo.label}
     >
       <img
         src={logo.src}
