@@ -10,6 +10,60 @@ afterEach(() => {
 });
 
 describe('browser login flow', () => {
+  it('Sub2API waits for a fresh browser JWT and resolves a missing user from auth/me', async () => {
+    vi.doMock('puppeteer-core', () => ({ default: {} }));
+    vi.doMock('electron', () => ({ app: { getPath: () => 'C:/tmp' } }));
+    vi.doMock('../main/utils/logger', () => ({
+      default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    }));
+    const { ChromeManager } = await import('../main/chrome-manager');
+    const manager = new ChromeManager();
+    const url = 'https://demo.example.com';
+    const page = { isClosed: () => false, url: () => url };
+    const login = manager as unknown as {
+      loginBrowserState: object;
+      waitAndReadLocalStorage(): Promise<object>;
+      tryGetFromLocalStorage(): Promise<object>;
+      sleepWithAbort(): Promise<void>;
+    };
+    login.loginBrowserState = {
+      browser: { pages: async () => [page] },
+      isClosed: false,
+      abortController: new AbortController(),
+    };
+    const stale = { userId: 11, accessToken: 'old', storageOrigin: url };
+    vi.spyOn(login, 'waitAndReadLocalStorage').mockResolvedValue(stale);
+    vi.spyOn(login, 'sleepWithAbort').mockResolvedValue(undefined);
+    vi.spyOn(login, 'tryGetFromLocalStorage')
+      .mockRejectedValueOnce(new Error('Execution context was destroyed during navigation'))
+      .mockResolvedValueOnce({
+        ...stale,
+        storageOrigin: 'https://other.example',
+        accessToken: 'other',
+      })
+      .mockResolvedValueOnce(stale)
+      .mockResolvedValue({ userId: null, accessToken: 'new', storageOrigin: url });
+    const request = vi
+      .spyOn(manager, 'requestWithBrowserSession')
+      .mockResolvedValueOnce({ status: 401, statusText: 'Unauthorized', text: '{"code":401}' })
+      .mockResolvedValue({
+        status: 200,
+        statusText: 'OK',
+        text: '{"code":0,"data":{"id":7,"username":"demo"}}',
+      });
+    const result = await manager.getLocalStorageData(url, true, 5000, undefined, {
+      loginMode: true,
+      siteType: 'sub2api',
+    });
+    expect(result).toMatchObject({ userId: 7, username: 'demo', accessToken: 'new' });
+    expect(
+      request.mock.calls.map(([, path, options]) => [path, options?.headers?.Authorization])
+    ).toEqual([
+      [url + '/api/v1/auth/me', 'Bearer old'],
+      [url + '/api/v1/auth/me', 'Bearer new'],
+    ]);
+  });
+
   it.each(['error', 'exit'] as const)(
     'reports browser process %s before the port timeout and allows a fresh login',
     async event => {
@@ -1388,7 +1442,8 @@ describe('browser login flow', () => {
       targetPage,
       'https://demo.example.com',
       undefined,
-      true
+      true,
+      'newapi'
     );
     expect(result.userId).toBe(7);
   });
@@ -1934,6 +1989,7 @@ describe('browser login flow', () => {
         (globalThis as any).localStorage = {
           getItem: (key: string) => {
             if (key === 'auth_token') return 'jwt-token';
+            if (key === 'token') return 'stale-token';
             if (key === 'auth_user') return JSON.stringify({ id: 9, username: 'sub-user' });
             return null;
           },
@@ -1956,6 +2012,8 @@ describe('browser login flow', () => {
     const result = await (manager as any).tryGetFromLocalStorage(page);
 
     expect(result.systemName).toBe('AC_公益站');
+    expect(result.accessToken).toBe('jwt-token');
+    expect(result.storageOrigin).toBe(globalThis.location.origin);
     expect(result.siteTypeHint).toBe('sub2api');
   });
 

@@ -13,7 +13,7 @@
  */
 
 import { useState, useEffect } from 'react';
-import { resolveApiKeyForUse } from '../../shared/utils/apiConfig';
+import { resolveApiKeyForUse, selectSub2ApiKey } from '../../shared/utils/apiConfig';
 import { X, Loader2, Globe, CheckCircle } from 'lucide-react';
 import type { SiteConfig } from '../../shared/types/renderer-config';
 import { toast } from '../store/toastStore';
@@ -90,6 +90,9 @@ function buildInitialAutoInfo(site?: SiteConfig, editingAccount?: EditingAccount
 
 function extractDetectedApiKey(payload: InitializedSiteAccount): string {
   const directApiKey = typeof payload?.api_key === 'string' ? payload.api_key.trim() : '';
+  if (payload.site_type === 'sub2api') {
+    return resolveApiKeyForUse(directApiKey) || selectSub2ApiKey(payload.api_keys);
+  }
   if (directApiKey) {
     return resolveApiKeyForUse(directApiKey, 'remote');
   }

@@ -109,7 +109,7 @@ export async function resolveProfileValues(
   if (!apiKey) throw new Error('无法解析 API Key 的真实值');
   return {
     baseUrl: site.url,
-    apiKey: localKey || isLegacyKey ? apiKey : resolveApiKeyForUse(apiKey, 'remote'),
+    apiKey,
     model: target.model || scopedModels[0] || '',
     targetLabel: catalogEntry.label,
     apiKeyName: catalogApiKey.label,

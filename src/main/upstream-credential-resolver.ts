@@ -86,8 +86,9 @@ export async function resolveAccountApiKeyValue(
   info: ApiKeyInfo
 ): Promise<string | null> {
   const currentValue = getStoredApiKeyValue(info);
+  const source = site.site_type === 'sub2api' ? 'local' : 'remote';
   if (currentValue && !isMaskedApiKeyValue(currentValue)) {
-    return resolveApiKeyForUse(currentValue, 'remote') || null;
+    return resolveApiKeyForUse(currentValue, source) || null;
   }
 
   if (!configuredTokenService) {
@@ -120,7 +121,7 @@ export async function resolveAccountApiKeyValue(
     await persistResolvedApiKeyValue(account.id, resolveApiKeyId(info), resolvedValue);
   }
 
-  return resolveApiKeyForUse(resolvedValue, 'remote') || null;
+  return resolveApiKeyForUse(resolvedValue, source) || null;
 }
 
 export async function resolveUpstreamCredentials(

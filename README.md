@@ -6,7 +6,7 @@
 
   **API Hub Management Tools** 是一个用于管理、检测和运维 API 中转站的桌面客户端。
 
-  当前版本：`v3.1.12`
+  当前版本：`v3.1.13`
 
   基于 [Electron](https://www.electronjs.org/) + [React](https://react.dev/) + [TypeScript](https://www.typescriptlang.org/) 构建。
 
@@ -19,6 +19,7 @@
 
 ## 核心特性
 
+- **智能添加站点**：支持 New API、Sub2API 等站点，可通过浏览器登录或填写 Access Token 获取账号信息。[查看添加步骤](docs/USER_GUIDE.md#添加站点)
 - **多站点与多账号管理**：统一维护站点、账号、分组、排序、缓存数据和日常操作，支持批量签到。
 - **数据总览**：默认首页，拆分为站点数据与路由数据，查看站点余额、今日消费、请求数、签到概览、资源榜单、路由 KPI 与趋势分析。
 - **本地路由工作台**：集中配置代理服务、默认模型、模型重定向、通道优先级与三态熔断策略，按 Agent + 运行位置 + Session ID 做会话级路由。

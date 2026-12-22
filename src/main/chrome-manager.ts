@@ -18,6 +18,7 @@ import { createNavigatedPage, onceRelease } from './browser-runtime/page-lifecyc
  *
  * LocalStorageData 登录态字段支持:
  * - auth_user / auth_token 可作为登录凭据读取，但不能单独推断为 Sub2API
+ * - Sub2API 智能添加通过同源 JWT 请求 auth/me，以实际登录账户为准
  * - 登录验证的 protected API 请求必须由主进程携带浏览器 Cookie 发起，避免 CSP/CORS
  *   阻断页面内 fetch 后让智能添加卡在“等待登录中”
  * - 新版 New API 通过 refresh Cookie 换取短期 Bearer，短期 Bearer 仅用于初始化长期 PAT
@@ -1290,7 +1291,18 @@ export class ChromeManager {
 
     // 等待页面稳定并读取 localStorage（处理重定向、Cloudflare 验证等）
     onStatus?.('等待页面加载...');
-    let localData = await this.waitAndReadLocalStorage(page, url, onStatus, loginMode);
+    let localData = await this.waitAndReadLocalStorage(page, url, onStatus, loginMode, siteType);
+    if (waitForLogin && (siteType === 'sub2api' || localData.siteTypeHint === 'sub2api')) {
+      return this.waitForSub2ApiLogin(
+        activeBrowser,
+        page,
+        url,
+        localData,
+        maxWaitTime,
+        onStatus,
+        loginMode
+      );
+    }
     localData = {
       ...localData,
       dataSource: localData.dataSource || 'localStorage',
@@ -1438,7 +1450,7 @@ export class ChromeManager {
     const loginMode = options?.loginMode;
     const siteType = options?.siteType;
 
-    let localData = await this.waitAndReadLocalStorage(page, url, undefined, loginMode);
+    let localData = await this.waitAndReadLocalStorage(page, url, undefined, loginMode, siteType);
     localData = {
       ...localData,
       dataSource: localData.dataSource || 'localStorage',
@@ -1819,6 +1831,83 @@ export class ChromeManager {
     });
   }
 
+  private async waitForSub2ApiLogin(
+    browser: Browser,
+    page: Page,
+    baseUrl: string,
+    localData: LocalStorageData,
+    maxWaitTime: number,
+    onStatus?: (status: string) => void,
+    loginMode?: boolean
+  ): Promise<LocalStorageData> {
+    const deadline = Date.now() + maxWaitTime;
+    const target = new URL(baseUrl);
+    const upgrade = new URL(baseUrl);
+    upgrade.protocol = 'https:';
+    let rejectedToken: string | undefined;
+    while (Date.now() < deadline) {
+      this.checkBrowserClosed(loginMode);
+      const token = localData.accessToken?.trim();
+      // OAuth 跳转期间可能短暂选中其他标签页，只验证目标站点同源的登录态。
+      const origin = localData.storageOrigin;
+      if (
+        token &&
+        token !== rejectedToken &&
+        (origin === target.origin || origin === upgrade.origin)
+      ) {
+        const resolvedBaseUrl = origin + target.pathname.replace(/\/$/, '');
+        const response = await this.requestWithBrowserSession(
+          page,
+          resolvedBaseUrl + '/api/v1/auth/me',
+          { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } },
+          loginMode
+        );
+        const payload = response.text.trimStart().startsWith('{')
+          ? JSON.parse(response.text)
+          : null;
+        if (response.status === 200 && payload?.code === 0 && payload.data) {
+          const user = this.parseUserDataResponse(payload);
+          if (!user.userId) throw new Error('Sub2API 未返回用户 ID');
+          return {
+            ...localData,
+            userId: user.userId,
+            username: user.username || payload.data.email || localData.username,
+            accessToken: token,
+            resolvedBaseUrl,
+            siteTypeHint: 'sub2api',
+            dataSource: 'mixed',
+          };
+        }
+        if (response.status !== 401 && payload?.code !== 401) {
+          throw new Error(`Sub2API 登录验证失败 (HTTP ${response.status})`);
+        }
+        rejectedToken = token;
+      }
+      onStatus?.(
+        rejectedToken
+          ? 'Sub2API 登录已过期，请在浏览器中重新登录...'
+          : '请在浏览器中登录 Sub2API...'
+      );
+      await this.sleepWithAbort(2000, loginMode);
+      const current = await this.resolveBestPageForUrl(browser, baseUrl);
+      if (!current) throw new Error('没有打开的页面');
+      page = current;
+      try {
+        localData = await this.tryGetFromLocalStorage(page, 'sub2api');
+      } catch (error) {
+        if (
+          !(error instanceof Error) ||
+          !/Execution context was destroyed|navigation/i.test(error.message)
+        ) {
+          throw error;
+        }
+        // 页面正在跳转，下一轮重新选取页面，丢弃刚才的登录态。
+        localData = { ...localData, accessToken: null };
+      }
+    }
+    throw new Error('等待 Sub2API 登录超时，请在浏览器中完成登录');
+  }
+
   /**
    * 等待用户登录
    * 轮询检查localStorage中的userId，同时定期尝试API回退，直到检测到登录或超时
@@ -1865,7 +1954,18 @@ export class ChromeManager {
 
       // 检查localStorage
       try {
-        const localData = await this.tryGetFromLocalStorage(page);
+        const localData = await this.tryGetFromLocalStorage(page, siteType);
+        if (localData.siteTypeHint === 'sub2api') {
+          return this.waitForSub2ApiLogin(
+            browser,
+            page,
+            baseUrl,
+            localData,
+            maxWaitTime - (Date.now() - startTime),
+            onStatus,
+            loginMode
+          );
+        }
 
         // 如果有 userId 且有 accessToken，说明登录有效
         if (localData.userId && localData.accessToken) {
@@ -1989,7 +2089,8 @@ export class ChromeManager {
     page: Page,
     url: string,
     onStatus?: (status: string) => void,
-    loginMode?: boolean
+    loginMode?: boolean,
+    siteType?: SiteType
   ): Promise<LocalStorageData> {
     const maxRetries = 10;
     const retryDelay = 2000;
@@ -2024,7 +2125,7 @@ export class ChromeManager {
 
         // 尝试读取 localStorage
         Logger.info('🔍 [ChromeManager] 尝试读取 localStorage...');
-        const localData = await this.tryGetFromLocalStorage(page);
+        const localData = await this.tryGetFromLocalStorage(page, siteType);
 
         Logger.info('📊 [ChromeManager] localStorage数据:');
         Logger.info('   - userId:', localData.userId || '缺失');
@@ -2110,8 +2211,8 @@ export class ChromeManager {
    * @param page 浏览器页面
    * @returns 从localStorage收集到的数据
    */
-  private async tryGetFromLocalStorage(page: Page): Promise<LocalStorageData> {
-    return pageAuth.tryGetFromLocalStorage(page);
+  private async tryGetFromLocalStorage(page: Page, siteType?: SiteType): Promise<LocalStorageData> {
+    return pageAuth.tryGetFromLocalStorage(page, siteType);
   }
 
   /**

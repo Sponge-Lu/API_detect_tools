@@ -34,6 +34,30 @@ import {
 
 describe('upstream-credential-resolver', () => {
   it.each([
+    ['sub2api', 'custom-secret'],
+    ['newapi', 'sk-custom-secret'],
+  ])('uses the correct cached key prefix for %s', async (siteType, expected) => {
+    mocks.exportConfigSync.mockReturnValue({
+      sites: [{ id: 'site-a', url: 'https://site-a.example', site_type: siteType }],
+      accounts: [
+        {
+          id: 'account-a',
+          site_id: 'site-a',
+          cached_data: { api_keys: [{ id: 'key-a', key: 'custom-secret' }] },
+        },
+      ],
+    });
+    await expect(
+      resolveUpstreamCredentials({
+        kind: 'managed',
+        siteId: 'site-a',
+        accountId: 'account-a',
+        apiKeyId: 'key-a',
+      })
+    ).resolves.toMatchObject({ apiKey: expected });
+  });
+
+  it.each([
     ['remote', 'sk-plain-secret'],
     ['local', 'plain-secret'],
   ])('uses the %s local-record source', async (source, expected) => {

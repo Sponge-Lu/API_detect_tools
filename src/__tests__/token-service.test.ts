@@ -10,6 +10,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DetectionCacheData } from '../shared/types/site';
+import type { ChromeManager } from '../main/chrome-manager';
 
 async function loadTokenServiceModule(
   httpPostResult: any,
@@ -289,6 +290,36 @@ afterEach(() => {
 });
 
 describe('initializeSiteAccount site_type 驱动', () => {
+  it('Sub2API manual JWT uses public settings and selects an active unmasked key', async () => {
+    const { TokenService, httpGet } = await loadTokenServiceModule(null, {
+      siteType: 'sub2api',
+      httpGetImpl: async (url: string) => {
+        if (url.endsWith('/auth/me')) return { status: 200, data: { code: 0, data: { id: 7 } } };
+        if (url.endsWith('/settings/public')) {
+          return { status: 200, data: { code: 0, data: { site_name: 'Demo' } } };
+        }
+        throw new Error('Unexpected endpoint');
+      },
+    });
+    const service = new TokenService({} as ChromeManager);
+    vi.spyOn(service, 'fetchApiTokens').mockResolvedValue([
+      { key: 'sk-disabled', status: 'inactive' },
+      { key: 'sk-masked***', status: 'active' },
+      { key: 'sk-expired', status: 'active', expires_at: '2020-01-01T00:00:00Z' },
+      { key: 'sk-unknown' },
+      { key: 'custom-active', status: 'active' },
+    ]);
+    const result = await service.initializeSiteAccount(
+      'https://demo.example.com',
+      true,
+      1000,
+      undefined,
+      { accessToken: 'test-jwt' }
+    );
+    expect(result).toMatchObject({ site_name: 'Demo', user_id: 7, api_key: 'custom-active' });
+    expect(httpGet.mock.calls[1][1].headers.Authorization).toBeUndefined();
+  });
+
   it('应先识别站点类型，并按注册表把 site_type 透传给 localStorage / 返回结果', async () => {
     const { TokenService } = await loadTokenServiceModule(null, {
       siteType: 'sub2api',
@@ -1446,6 +1477,16 @@ describe('token-service API key 保留', () => {
     expect(tokens[0]?.group).toBe('vip');
   });
 
+  it('Sub2API accepts a confirmed empty key list after a rejected query', async () => {
+    const { TokenService, httpGet } = await loadTokenServiceModule(null, { siteType: 'sub2api' });
+    httpGet
+      .mockResolvedValueOnce({ status: 403, data: { code: 403 } })
+      .mockResolvedValueOnce({ status: 200, data: { code: 0, data: { items: [] } } });
+    const service = new TokenService({} as ChromeManager);
+    await expect(service.fetchApiTokens('https://demo.example.com', 7, 'jwt')).resolves.toEqual([]);
+    expect(httpGet).toHaveBeenCalledTimes(2);
+  });
+
   it('sub2api API Key 接口返回 TOKEN_EXPIRED 时应抛出认证过期错误', async () => {
     const { TokenService } = await loadTokenServiceModule(null, {
       siteType: 'sub2api',
@@ -2417,7 +2458,7 @@ describe('api-service API key 持久化', () => {
 
     httpGet.mockImplementation(async (_url: string, options: any) => {
       const authHeader = options?.headers?.Authorization;
-      if (authHeader === 'Bearer sk-group-a') {
+      if (authHeader === 'Bearer custom-group-a') {
         return {
           data: {
             object: 'list',
@@ -2446,7 +2487,7 @@ describe('api-service API key 持久化', () => {
         site_type: 'sub2api',
       },
       [
-        { id: 1, key: 'sk-group-a', group_id: 10 },
+        { id: 1, key: 'custom-group-a', group_id: 10 },
         { id: 2, key: 'sk-group-b', group_id: 20 },
       ],
       {

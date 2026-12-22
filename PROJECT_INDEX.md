@@ -6,7 +6,7 @@
 
 存储治理新增：`src/main/storage/database/` 提供 SQLite schema、受控连接、事务和校验快照；`storage/repositories/` 提供站点/账户映射；`app-storage-contract.ts` 定义共享版本契约。`scripts/run-storage-tests.ts` 在 Electron ABI 下执行真实数据库测试，`scripts/package-storage-smoke.ts` 验证隔离 Windows 打包产物，`scripts/prepare-sqlite.ps1` 检查/准备匹配驱动。生产切换状态见 `docs/ARCHITECTURE_REFACTOR_PROGRESS.md`。
 
-**API Hub Management Tools** 是一个用于 API 中转站运维的 Electron 桌面应用，当前版本为 **v3.1.12**。
+**API Hub Management Tools** 是一个用于 API 中转站运维的 Electron 桌面应用，当前版本为 **v3.1.13**。
 
 **技术栈**
 
@@ -57,7 +57,7 @@
 | `src/main/chrome-manager.ts` | 多槽位检测浏览器池、独立登录浏览器、按目标域动态选择登录页面；兼容 legacy localStorage/Cookie 与 New API refresh AuthBundle，并仅用短期 Bearer 初始化长期 PAT；提供 Cookie/UA 投影后的 Electron Session 通用 GET/POST 请求、页面级登录态重读和账户 Profile 签到页复用 |
 | `src/main/browser-runtime/bundled-resolver.ts` | 解析打包内置 Chromium（`<resources>/chromium/<os>-<arch>/`，`extraResources` 的 `${os}-${arch}` 宏命名），校验可执行文件与 `VERSION` 标记；缺失返回 null，由 chrome-manager 继续本机浏览器降级链；产物由 `npm run fetch:chromium` 落地 |
 | `src/main/site-type-registry.ts` | 站点类型注册表，统一维护各类型的初始化/模型/余额/API Key/分组/定价端点策略 |
-| `src/main/site-type-detector.ts` | 智能添加与多账户初始化前的站点类型自动识别 |
+| `src/main/site-type-detector.ts` | 智能添加与多账户初始化前的站点类型自动识别，支持 Sub2API 公开设置与未登录响应 |
 | `src/main/token-service.ts` | 登录初始化、按 site_type 选择端点与访问令牌策略，新版 New API 短期 session Bearer 仅用于创建长期 PAT；Sub2API 可从浏览器登录态重读并校验 JWT，显式 `site_type` 可覆盖 URL 反查；支持按账户浏览器槽位重新读取基础账号信息并在 access token 无效时重建；统一识别认证失败 envelope；NewAPI 脱敏 API Key 优先通过 `/api/token/batch/keys` 批量补全明文 key |
 | `src/main/api-service.ts` | 站点检测、HTTP 请求、Bot/Cloudflare 挑战后的主进程浏览器会话回退、AnyRouter 的 API Key 模型刷新回退、模型接口响应格式容错、NewAPI/Sub2API 认证失败 envelope 识别、API Key 分组异常归集、同日手动签到完成状态保留、旧站点首次检测时自动识别并写回 `site_type`，并在检测缓存落盘后触发站点每日快照采集 |
 | `src/main/overview-service.ts` | 数据总览聚合服务，负责站点每日快照采集、查询与按日期汇总 |
@@ -328,8 +328,8 @@
 
 ---
 
-**版本**：3.1.12
-**更新日期**：2026-12-21
+**版本**：3.1.13
+**更新日期**：2026-12-22
 **维护者**：API Hub Team
 
 ## 架构与数据管理重构（2026-10-24）

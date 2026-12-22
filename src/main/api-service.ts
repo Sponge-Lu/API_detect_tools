@@ -50,6 +50,7 @@ import {
   buildApiKeyHeaders,
   buildVersionedApiUrl,
   resolveApiKeyForUse,
+  getSub2ApiKeyCandidate,
 } from '../shared/utils/apiConfig';
 
 interface DetectionResult {
@@ -578,7 +579,7 @@ export class ApiService {
         continue;
       }
 
-      const rank = this.getSub2ApiKeyHealthRank(apiKey);
+      const rank = this.getApiKeyHealthRank(apiKey);
       if (rank < 0) {
         continue;
       }
@@ -2155,7 +2156,7 @@ export class ApiService {
     return '';
   }
 
-  private getSub2ApiKeyHealthRank(apiKey: any): number {
+  private getApiKeyHealthRank(apiKey: any): number {
     const availability = getApiKeyAvailability(apiKey);
     if (availability === 'active') return 2;
     if (availability === 'inactive') return -1;
@@ -2190,26 +2191,12 @@ export class ApiService {
     const representativeKeys = new Map<string, { value: string; rank: number }>();
 
     for (const apiKey of apiKeys || []) {
-      const rawValue = this.resolveCachedApiKeyValue(apiKey);
-
-      if (
-        !rawValue ||
-        rawValue.includes('*') ||
-        rawValue.includes('...') ||
-        rawValue.includes('…')
-      ) {
-        continue;
-      }
-
-      const rank = this.getSub2ApiKeyHealthRank(apiKey);
-      if (rank < 0) {
-        continue;
-      }
-
+      const candidate = getSub2ApiKeyCandidate(apiKey);
+      if (!candidate) continue;
       const groupName = this.resolveSub2ApiGroupName(apiKey, userGroups);
       const current = representativeKeys.get(groupName);
-      if (!current || rank > current.rank) {
-        representativeKeys.set(groupName, { value: rawValue, rank });
+      if (!current || candidate.rank > current.rank) {
+        representativeKeys.set(groupName, candidate);
       }
     }
 

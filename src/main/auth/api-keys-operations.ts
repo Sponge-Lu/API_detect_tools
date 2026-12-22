@@ -429,12 +429,11 @@ export async function fetchApiTokens(
       }
 
       if (siteType === 'sub2api' && data?.code === 0) {
-        if (Array.isArray(data?.data?.items)) {
-          tokens = data.data.items;
-          Logger.info('   响应格式: sub2api 分页 items');
-        } else if (Array.isArray(data?.data)) {
-          tokens = data.data;
-          Logger.info('   响应格式: sub2api 数组');
+        const items = data.data?.items ?? data.data;
+        if (Array.isArray(items)) {
+          if (!items.length) return [];
+          sub2ApiTokenExpiredError = undefined;
+          tokens = items;
         }
       }
       // 格式1: 直接数组
@@ -675,13 +674,8 @@ export async function fetchApiTokensInBrowser(
       }
 
       if (siteType === 'sub2api' && result?.code === 0) {
-        if (Array.isArray(result?.data?.items)) {
-          tokens = result.data.items;
-          Logger.info('   响应格式: sub2api 分页 items');
-        } else if (Array.isArray(result?.data)) {
-          tokens = result.data;
-          Logger.info('   响应格式: sub2api 数组');
-        }
+        const items = result.data?.items ?? result.data;
+        if (Array.isArray(items)) return items;
       }
       // 格式1: 直接数组
       else if (Array.isArray(result)) {

@@ -6,6 +6,42 @@ afterEach(() => {
 });
 
 describe('site-type-detector', () => {
+  it.each([
+    {
+      settings: { site_name: 'Demo', backend_mode_enabled: false, custom_menu_items: [] },
+      me: null,
+      method: 'sub2api-settings',
+    },
+    {
+      settings: null,
+      me: { code: 401, reason: 'UNAUTHORIZED', message: 'Authorization header is required' },
+      method: 'sub2api-envelope',
+    },
+    {
+      settings: { site_name: 'Demo', registration_enabled: true },
+      me: { code: 401, message: 'Unauthorized' },
+      method: 'fallback',
+    },
+  ])('Sub2API detection via $method', async ({ settings, me, method }) => {
+    const httpGet = vi.fn(async (url: string) => {
+      if (url.endsWith('/settings/public'))
+        return { status: 200, data: { code: 0, data: settings } };
+      if (url.endsWith('/auth/me')) return { status: 401, data: me };
+      return { status: 404, data: null };
+    });
+    vi.doMock('../main/utils/http-client', () => ({
+      httpGet,
+      httpRequest: async () => ({ data: '<title>Demo</title>' }),
+    }));
+    vi.doMock('../main/utils/logger', () => ({ default: { scope: () => ({ debug: vi.fn() }) } }));
+    const { detectSiteType } = await import('../main/site-type-detector');
+    expect(await detectSiteType('https://demo.example.com')).toMatchObject({
+      siteType: method === 'fallback' ? 'newapi' : 'sub2api',
+      detectionMethod: method,
+    });
+    if (settings && method !== 'fallback') expect(httpGet).toHaveBeenCalledTimes(2);
+  });
+
   it('应从首页 title 识别 Sub2API', async () => {
     vi.doMock('../main/utils/http-client', () => ({
       httpGet: vi.fn(async () => ({ status: 404, data: null })),

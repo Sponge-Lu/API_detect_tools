@@ -10,13 +10,17 @@ export interface LocalStorageData {
   accessToken: string | null;
   sessionAccessToken?: string | null;
   siteTypeHint?: SiteType | null;
+  storageOrigin?: string;
   resolvedBaseUrl?: string | null;
   dataSource?: 'localStorage' | 'api' | 'mixed';
   supportsCheckIn?: boolean; // 站点是否支持签到
   canCheckIn?: boolean; // 当前是否可签到
 }
-export async function tryGetFromLocalStorage(page: Page): Promise<LocalStorageData> {
-  return await page.evaluate(() => {
+export async function tryGetFromLocalStorage(
+  page: Page,
+  siteType?: SiteType
+): Promise<LocalStorageData> {
+  return await page.evaluate((expectedType?: SiteType) => {
     const data: LocalStorageData = {
       userId: null,
       username: null,
@@ -254,16 +258,23 @@ export async function tryGetFromLocalStorage(page: Page): Promise<LocalStorageDa
 
         data.systemName = data.systemName || appConfigSystemName?.trim() || null;
 
-        if (
-          !data.siteTypeHint &&
-          ('site_subtitle' in appConfig ||
-            'custom_menu_items' in appConfig ||
-            'purchase_subscription_enabled' in appConfig ||
-            'linuxdo_oauth_enabled' in appConfig ||
-            'backend_mode_enabled' in appConfig)
-        ) {
+        const markers = [
+          'site_subtitle',
+          'custom_menu_items',
+          'purchase_subscription_enabled',
+          'linuxdo_oauth_enabled',
+          'backend_mode_enabled',
+        ];
+        if (markers.filter(key => key in appConfig).length >= 2) {
           data.siteTypeHint = 'sub2api';
         }
+      }
+
+      if (expectedType === 'sub2api' || data.siteTypeHint === 'sub2api') {
+        data.storageOrigin = (
+          globalThis as typeof globalThis & { location: { origin: string } }
+        ).location.origin;
+        data.accessToken = storage.getItem('auth_token') || data.accessToken;
       }
 
       // ===== 签到信息多路径获取 =====
@@ -342,7 +353,7 @@ export async function tryGetFromLocalStorage(page: Page): Promise<LocalStorageDa
     }
 
     return data;
-  });
+  }, siteType);
 }
 
 export function parseUserDataResponse(data: any): LocalStorageData {

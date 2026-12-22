@@ -36,7 +36,7 @@
 | **browser-login-flow.test.ts** | 浏览器登录流与会话传输回归测试 | 登录浏览器模式、账户级 token 重试、Profile 列表/绑定 IPC、Sub2API 浏览器 JWT 续期、Cookie/UA 投影、Electron Session POST 与同源串行锁 |
 | **api-service-browser-session.test.ts** | ApiService 浏览器会话回退测试 | Bot HTML 转主进程会话请求、页面内 fetch 禁用、挑战有界重试、POST body 与 JSON 401/403 分流、AnyRouter 仅模型刷新 |
 | **useCheckIn.test.ts** | useCheckIn Hook 回归测试 | 空检测缓存时按保存的站点/账户配置签到、AnyRouter 缓存缺失时记录签到完成、一键签到跳过 `unavailable` 分组、账户级签到透传 `accountId`、手动签到完成状态仅更新运行时缓存 |
-| **site-type-detector.test.ts** | 站点类型自动识别测试 | title 命中与 `/api/status` 识别 |
+| **site-type-detector.test.ts** | 站点类型自动识别测试 | title、HTML 标记、`/api/status`、Sub2API 公开设置和未登录响应 |
 | **site-editor.test.tsx** | SiteEditor 回归测试 | 手动保存站点类型、智能添加回填识别类型、智能/手动认证来源和已有站点隔离账户保存 |
 | **groupStyle.test.tsx** | 分组样式测试 | groupStyle 工具 |
 | **useSiteGroups.test.ts** | Hook 测试 | useSiteGroups Hook |

@@ -7,7 +7,7 @@
  * 1. URL hint
  * 2. 首页文档（title / HTML marker）
  * 3. /api/status
- * 4. sub2api 管理面包络
+ * 4. Sub2API 公开设置与管理面响应
  *
  * 🔄 自引用: 当此文件变更时，更新:
  * - 本文件头注释
@@ -24,6 +24,7 @@ export type SiteTypeDetectionMethod =
   | 'title'
   | 'html-marker'
   | 'api-status'
+  | 'sub2api-settings'
   | 'sub2api-envelope'
   | 'fallback';
 
@@ -31,6 +32,7 @@ export interface SiteTypeDetectionResult {
   siteType: SiteType;
   detectionMethod: SiteTypeDetectionMethod;
   matchedValue?: string;
+  siteName?: string;
 }
 
 type SiteTypeRule = {
@@ -174,7 +176,7 @@ function detectSiteTypeFromStatus(payload: unknown): SiteType | null {
   return null;
 }
 
-function isSub2ApiEnvelope(payload: unknown): boolean {
+function isSub2ApiEnvelope(payload: unknown, status: number): boolean {
   if (!isRecord(payload)) {
     return false;
   }
@@ -182,7 +184,12 @@ function isSub2ApiEnvelope(payload: unknown): boolean {
   return (
     typeof payload.code === 'number' &&
     typeof payload.message === 'string' &&
-    ('data' in payload || 'error' in payload)
+    ('data' in payload ||
+      'error' in payload ||
+      (status === 401 &&
+        payload.code === 401 &&
+        payload.reason === 'UNAUTHORIZED' &&
+        payload.message === 'Authorization header is required'))
   );
 }
 
@@ -235,6 +242,28 @@ async function detectFromApiStatus(baseUrl: string): Promise<SiteTypeDetectionRe
   }
 }
 
+async function detectSub2ApiSettings(baseUrl: string): Promise<SiteTypeDetectionResult | null> {
+  const path = '/api/v1/settings/public';
+  try {
+    const { status, data } = await httpGet(baseUrl + path, {
+      timeout: 5000,
+      headers: { Accept: 'application/json' },
+    });
+    const settings = data?.data;
+    if (status !== 200 || data?.code !== 0 || !isRecord(settings)) return null;
+    const markers = SUB2API_HTML_MARKERS.filter(({ label }) => label in settings);
+    if (typeof settings.site_name !== 'string' || markers.length < 2) return null;
+    return {
+      siteType: 'sub2api',
+      detectionMethod: 'sub2api-settings',
+      matchedValue: path,
+      siteName: settings.site_name.trim(),
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function detectSub2ApiEnvelope(baseUrl: string): Promise<SiteTypeDetectionResult | null> {
   try {
     const response = await httpGet(`${baseUrl}/api/v1/auth/me`, {
@@ -246,7 +275,7 @@ async function detectSub2ApiEnvelope(baseUrl: string): Promise<SiteTypeDetection
       },
     });
 
-    if (!isSub2ApiEnvelope(response.data)) {
+    if (!isSub2ApiEnvelope(response.data, response.status)) {
       return null;
     }
 
@@ -283,7 +312,9 @@ export async function detectSiteType(baseUrl: string): Promise<SiteTypeDetection
     return apiStatusResult;
   }
 
-  const sub2apiResult = await detectSub2ApiEnvelope(normalizedBaseUrl);
+  const sub2apiResult =
+    (await detectSub2ApiSettings(normalizedBaseUrl)) ||
+    (await detectSub2ApiEnvelope(normalizedBaseUrl));
   if (sub2apiResult) {
     return sub2apiResult;
   }

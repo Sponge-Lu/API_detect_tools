@@ -1,6 +1,5 @@
 import {
   normalizeApiKeyValue,
-  resolveApiKeyValue,
   asObjectPayload,
   isAuthFailureResponse,
   buildLoginExpiredErrorMessage,
@@ -8,6 +7,7 @@ import {
 import { ChromeManager } from '../chrome-manager';
 
 import type { ApiKeyInfo, InitializedSiteAccount } from '../../shared/types/site';
+import { selectSub2ApiKey } from '../../shared/utils/apiConfig';
 
 import Logger from '../utils/logger';
 import { runOnPageQueue } from '../utils/page-exec-queue';
@@ -53,13 +53,14 @@ interface AccessTokenUser {
   user_name?: string;
 }
 
-type AccessTokenUserResponse = AccessTokenUser & { data?: AccessTokenUser };
+type AccessTokenUserResponse = AccessTokenUser & { data?: AccessTokenUser; code?: number };
 
 async function fetchUserDataWithAccessToken(
   baseUrl: string,
   siteType: InitializeSiteAccountOptions['siteType'],
   accessToken: string,
-  onStatus?: (status: string) => void
+  onStatus?: (status: string) => void,
+  detectedName?: string
 ): Promise<LocalStorageData> {
   const cleanBaseUrl = baseUrl.replace(/\/$/, '');
   const endpoints = getSiteTypeProfile(siteType).initializationUserEndpoints;
@@ -77,14 +78,20 @@ async function fetchUserDataWithAccessToken(
         },
         timeout: 10000,
       });
+      const isSub2Api = siteType === 'sub2api';
+      if (isSub2Api && (response.status !== 200 || response.data?.code !== 0)) {
+        throw new Error('Sub2API 登录验证失败，请检查 Access Token 是否有效');
+      }
       const data = parseAccessTokenUserData(response.data);
       if (data.userId) {
+        if (detectedName) return { ...data, accessToken, systemName: detectedName };
         let systemName = data.systemName;
         try {
-          const statusResponse = await httpGet(`${cleanBaseUrl}/api/status`, {
+          const statusPath = isSub2Api ? '/api/v1/settings/public' : '/api/status';
+          const statusResponse = await httpGet(cleanBaseUrl + statusPath, {
             headers: {
               Accept: 'application/json, text/plain, */*',
-              Authorization: `Bearer ${accessToken}`,
+              ...(!isSub2Api && { Authorization: `Bearer ${accessToken}` }),
               'Cache-Control': 'no-store',
               Pragma: 'no-cache',
             },
@@ -221,7 +228,13 @@ export async function initializeSiteAccount(
       options?.accessToken ? '正在使用 Access Token 获取用户信息...' : '正在检测登录状态...'
     );
     const localData = options?.accessToken?.trim()
-      ? await fetchUserDataWithAccessToken(baseUrl, siteType, options.accessToken.trim(), onStatus)
+      ? await fetchUserDataWithAccessToken(
+          baseUrl,
+          siteType,
+          options.accessToken.trim(),
+          onStatus,
+          siteTypeDetection.siteName
+        )
       : await dependencies.chromeManager.getLocalStorageData(
           baseUrl,
           waitForLogin,
@@ -231,7 +244,11 @@ export async function initializeSiteAccount(
         );
     const resolvedBaseUrl = localData.resolvedBaseUrl || baseUrl;
 
-    if (siteTypeDetection.detectionMethod === 'fallback' && localData.siteTypeHint) {
+    if (
+      localData.siteTypeHint &&
+      (siteTypeDetection.detectionMethod === 'fallback' ||
+        (localData.siteTypeHint === 'sub2api' && localData.dataSource === 'mixed'))
+    ) {
       siteType = localData.siteTypeHint;
       siteProfile = getSiteTypeProfile(siteType);
       Logger.info('🧭 [TokenService] 根据登录态线索修正站点类型:', {
@@ -314,7 +331,7 @@ export async function initializeSiteAccount(
             siteType,
           }
         );
-        primaryApiKey = normalizeApiKeyValue(resolveApiKeyValue(apiKeys?.[0])) || '';
+        primaryApiKey = selectSub2ApiKey(apiKeys);
         Logger.info('🔑 [TokenService] sub2api 初始化时预取 API Keys:', {
           count: apiKeys?.length || 0,
           hasPrimaryApiKey: !!primaryApiKey,
@@ -329,7 +346,8 @@ export async function initializeSiteAccount(
 
     // 步骤3: 构建SiteAccount对象
     const now = Date.now();
-    const siteName = localData.systemName || new URL(resolvedBaseUrl).hostname;
+    const siteName =
+      localData.systemName || siteTypeDetection.siteName || new URL(resolvedBaseUrl).hostname;
     const siteAccount: InitializedSiteAccount = {
       id: `account_${now}_${Math.random().toString(36).substring(2, 11)}`,
       name: siteName,

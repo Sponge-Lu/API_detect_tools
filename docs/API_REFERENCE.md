@@ -123,6 +123,8 @@
 
 ## 6.5 sub2api 专用接口
 
+智能添加可匿名请求 `GET /api/v1/settings/public`。检测器结合 `site_name` 与至少两个配置特征（如 `custom_menu_items`、`backend_mode_enabled`）识别自定义品牌站点。
+
 ### 6.5.1 管理面 (`/api/v1/*`, 需 JWT)
 
 | 接口 | 方法 | 说明 |
@@ -140,7 +142,7 @@
 
 ### 6.5.3 当前确认范围
 
-- `/api/v1/*` 返回包络为 `{ code, message, data }`
+- 管理接口成功响应通常包含 `{ code: 0, message, data }`。未登录时 `/api/v1/auth/me` 可返回 HTTP 401，包含 `code`、`reason` 和 `message`，省略 `data`。
 - `/v1/models` 返回 OpenAI 兼容列表结构 `{ object: "list", data: [...] }`
 - 目前未在 sub2api 官方公开仓库中确认稳定的“普通用户模型价格”接口；实现中按“不支持/未知”处理
 

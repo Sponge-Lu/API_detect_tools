@@ -40,7 +40,7 @@
 | **overview-service.ts** | 数据总览聚合服务，维护站点每日快照的采集、查询和按日期汇总 | `captureSiteDailySnapshot()`, `getSiteDailySnapshots()`, `getSiteSnapshotTotals()` |
 | **chrome-manager.ts** | Chrome 浏览器管理、多槽位架构、独立登录浏览器（loginBrowserState）、按目标域动态选择登录页面；兼容 legacy localStorage/Cookie 与 New API refresh AuthBundle，并仅用短期 Bearer 初始化长期 PAT；提供 Cookie/UA 投影后的 Electron Session 通用 GET/POST 请求、页面级登录态重读和账户 Profile 签到页复用 | `ChromeManager` 类 |
 | **site-type-registry.ts** | 站点类型到初始化/端点/行为的注册表 | `getSiteTypeProfile()`, `resolveSiteType()` |
-| **site-type-detector.ts** | 智能添加初始化前的站点类型自动识别 | `detectSiteType()` |
+| **site-type-detector.ts** | 智能添加初始化前的站点类型自动识别，支持 Sub2API 公开设置与未登录响应 | `detectSiteType()` |
 | **token-service.ts** | Token 认证服务，初始化阶段按 site_type 选择端点与 access token 策略，新版 New API 短期 session Bearer 仅用于创建长期 PAT；Sub2API 可从浏览器登录态重读并校验 JWT，显式 `site_type` 可覆盖 URL 反查；支持按账户浏览器槽位刷新 user_id/username/access_token 并在 token 无效时重建；统一识别认证失败 envelope，并在 NewAPI 脱敏 API Key 列表中优先使用 `/api/token/batch/keys` 批量补全明文 key；API Keys/用户分组/模型定价检测请求支持站点级 `proxyUrl` 代理透传 | `TokenService` 类 |
 | **endpoint-test-service.ts** | 解析托管/直连目标，绕过本地 Route Proxy 直接执行 Messages、Responses 与 Chat Completions 上游测试，持久化最新选择、结果与 `testedAt` | `getEndpointTestState()`, `runEndpointTest()` |
 | **endpoint-test-state-service.ts** | 独立保存端点测试选择与最新结果 sidecar；不读写路由运行态、统计或分析 | `endpointTestStateService` |
